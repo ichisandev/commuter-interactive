@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#141415" />
+    <title>KRL Jabodetabek 3D — Peta Interaktif &amp; Real-Time Commuter Line</title>
+
+    <!-- Fonts: Public Sans & IBM Plex Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+
+    <!-- Preload key data assets for rapid start -->
+    <link rel="preload" href="/data/stations.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/lines.json" as="fetch" crossorigin="anonymous" />
+
+    <!-- Critical Inline CSS: Prevents FOUC and renders skeleton & loading screen on frame 0 -->
+    <style id="critical-css">
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background-color: #141415;
+        color: #ededed;
+        font-family: "Public Sans", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        color-scheme: dark;
+      }
+
+      /* Crucial: Hide all interactive UI markup before initialization to prevent FOUC */
+      body:not(.app-ready) #hud,
+      body:not(.app-ready) #playback,
+      body:not(.app-ready) #compass,
+      body:not(.app-ready) .camera-bar,
+      body:not(.app-ready) #pan-pad,
+      body:not(.app-ready) #panel,
+      body:not(.app-ready) #ride-banner,
+      body:not(.app-ready) #zen-exit-btn,
+      body:not(.app-ready) #tooltip,
+      body:not(.app-ready) #toast,
+      body:not(.app-ready) #station-labels {
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+
+      /* Loading Overlay */
+      #loading {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: #141415;
+        opacity: 1;
+        visibility: visible;
+        transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s;
+        user-select: none;
+      }
+
+      #loading.hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+
+      /* Skeleton Mockups (Matching real UI positions) */
+      .skeleton-hud {
+        position: fixed;
+        top: max(16px, env(safe-area-inset-top));
+        left: max(16px, env(safe-area-inset-left));
+        width: 344px;
+        max-width: calc(100vw - 32px);
+        padding: 16px;
+        border-radius: 12px;
+        background: #19191b;
+        border: 1px solid rgba(237, 237, 237, 0.08);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        pointer-events: none;
+      }
+
+      .skeleton-hud-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      .skeleton-compass {
+        position: fixed;
+        top: max(16px, env(safe-area-inset-top));
+        right: max(16px, env(safe-area-inset-right));
+        width: 56px;
+        height: 56px;
+        border-radius: 50%;
+        background: #19191b;
+        border: 1px solid rgba(237, 237, 237, 0.08);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+
+      .skeleton-playback {
+        position: fixed;
+        bottom: max(16px, env(safe-area-inset-bottom));
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(440px, calc(100vw - 32px));
+        height: 48px;
+        border-radius: 12px;
+        background: #19191b;
+        border: 1px solid rgba(237, 237, 237, 0.08);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 16px;
+        pointer-events: none;
+      }
+
+      .skeleton-bone {
+        background: #232325;
+        border-radius: 8px;
+      }
+
+      .skeleton-bone-title { width: 144px; height: 16px; border-radius: 4px; }
+      .skeleton-bone-badge { width: 52px; height: 16px; border-radius: 4px; }
+      .skeleton-bone-search { width: 100%; height: 36px; border-radius: 8px; }
+      .skeleton-bone-row { width: 75%; height: 12px; border-radius: 4px; }
+      .skeleton-bone-circle { width: 32px; height: 32px; border-radius: 50%; }
+      .skeleton-bone-btn { width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0; }
+      .skeleton-bone-slider { flex: 1; height: 4px; border-radius: 2px; }
+
+      /* Central Card */
+      .loading-center {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        max-width: 420px;
+        width: 100%;
+        padding: 28px 24px;
+        background: #19191b;
+        border: 1px solid rgba(237, 237, 237, 0.08);
+        border-radius: 12px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      }
+
+      .loading-logo-wrap {
+        position: relative;
+        width: 56px;
+        height: 56px;
+        border-radius: 8px;
+        background: #232325;
+        border: 1px solid rgba(237, 237, 237, 0.08);
+        border-bottom: 2px solid #e5484d;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 16px;
+      }
+
+      .loading-logo-svg {
+        width: 32px;
+        height: 32px;
+        color: #ededed;
+      }
+
+      .loading-title {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 500;
+        letter-spacing: 0;
+        color: #ededed;
+      }
+
+      .loading-subtitle {
+        margin: 4px 0 20px;
+        font-size: 13px;
+        color: #a1a1a6;
+        letter-spacing: 0;
+      }
+
+      /* Progress Bar */
+      .loading-bar-track {
+        width: 100%;
+        height: 2px;
+        border-radius: 0;
+        background: #232325;
+        overflow: hidden;
+        position: relative;
+        margin-bottom: 16px;
+      }
+
+      .loading-bar-fill,
+      #loading-bar-fill {
+        width: 100%;
+        height: 100%;
+        border-radius: 0;
+        background: #e5484d;
+        transform-origin: left center;
+        transform: scaleX(0.15);
+        transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .loading-status-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      #loading-stage {
+        font-size: 13px;
+        font-weight: 500;
+        color: #ededed;
+      }
+
+      #loading-sub {
+        font-size: 12px;
+        font-family: "IBM Plex Mono", monospace;
+        color: #85858b;
+      }
+
+      @media (max-width: 640px) {
+        .skeleton-hud { width: calc(100vw - 24px); height: auto; }
+        .skeleton-compass { display: none; }
+        .loading-center { padding: 24px 20px; margin: 0 12px; }
+        .loading-title { font-size: 16px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="loading" role="status" aria-live="polite">
+      <!-- Skeleton mockups matching layout positions -->
+      <div class="skeleton-hud" aria-hidden="true">
+        <div class="skeleton-hud-head">
+          <div class="skeleton-bone skeleton-bone-title"></div>
+          <div class="skeleton-bone skeleton-bone-badge"></div>
+        </div>
+        <div class="skeleton-bone skeleton-bone-search"></div>
+        <div class="skeleton-bone skeleton-bone-row"></div>
+      </div>
+
+      <div class="skeleton-compass" aria-hidden="true">
+        <div class="skeleton-bone skeleton-bone-circle"></div>
+      </div>
+
+      <div class="skeleton-playback" aria-hidden="true">
+        <div class="skeleton-bone skeleton-bone-btn"></div>
+        <div class="skeleton-bone skeleton-bone-slider"></div>
+        <div class="skeleton-bone skeleton-bone-btn"></div>
+      </div>
+
+      <!-- Central Brand & Progress Card -->
+      <div class="loading-center">
+        <div class="loading-logo-wrap" aria-hidden="true">
+          <!-- KRL EMU front with headlights and rails -->
+          <svg class="loading-logo-svg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <!-- Pantograph -->
+            <path d="M18 6l6 5 6-5" />
+            <path d="M24 11v3" />
+            <!-- Train Body -->
+            <rect x="10" y="14" width="28" height="24" rx="6" />
+            <!-- Windshield -->
+            <path d="M14 20h20a2 2 0 012 2v4H12v-4a2 2 0 012-2z" fill="#19191b" />
+            <!-- Headlights -->
+            <circle cx="16" cy="32" r="2.2" fill="#e5484d" stroke="none" />
+            <circle cx="32" cy="32" r="2.2" fill="#e5484d" stroke="none" />
+            <line x1="21" y1="32" x2="27" y2="32" />
+            <!-- Converging Tracks -->
+            <line x1="6" y1="44" x2="16" y2="38" />
+            <line x1="42" y1="44" x2="32" y2="38" />
+            <line x1="10" y1="42" x2="38" y2="42" />
+          </svg>
+        </div>
+
+        <div class="loading-title">KRL Jabodetabek 3D</div>
+        <p class="loading-subtitle">Simulasi &amp; Peta Interaktif Real-Time</p>
+
+        <div class="loading-bar-track" aria-hidden="true">
+          <div id="loading-bar-fill" class="loading-bar-fill"></div>
+        </div>
+
+        <div class="loading-status-wrap">
+          <span id="loading-stage"><span id="loading-text">Memuat data jaringan KRL…</span></span>
+          <span id="loading-sub">Menghubungkan data jalur &amp; jadwal kereta</span>
+        </div>
+      </div>
+    </div>
+
+    <main id="map-viewport" aria-label="Peta 3D KRL Jabodetabek"></main>
+
+    <div id="ride-banner" role="region" aria-label="Mode naik kereta" aria-hidden="true">
+      <span id="ride-banner-text" role="status" aria-live="polite"><span class="mi-slot" data-icon="train"></span> <span class="ride-label">Naik KA</span></span>
+      <button id="ride-horn-btn" class="ride-banner-btn" type="button" aria-label="Bunyikan klakson kereta">
+        <span class="mi-slot" data-icon="horn"></span> <span class="btn-label">Klakson</span>
+      </button>
+      <button id="ride-exit-btn" class="ride-banner-btn ride-banner-exit" type="button" aria-label="Keluar dari mode kereta">
+        Keluar <kbd class="kbd-hint">Esc</kbd>
+      </button>
+    </div>
+
+    <aside id="hud" aria-label="Kontrol dan informasi KRL">
+      <div class="hud-header">
+        <h1>KRL Jabodetabek 3D</h1>
+        <div class="hud-header-right">
+          <button
+            id="layers-btn"
+            class="hud-icon-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="layers-popover"
+            aria-label="Tampilan &amp; Lapisan Peta"
+            title="Tampilan &amp; Lapisan Peta"
+          >
+            <span class="mi-slot" data-icon="settings"></span>
+          </button>
+          <button
+            id="zen-btn"
+            class="hud-icon-btn"
+            type="button"
+            aria-label="Mode Zen / Foto (H)"
+            aria-pressed="false"
+            title="Mode Zen / Foto (H)"
+          >
+            <span class="mi-slot" data-icon="eye"></span>
+          </button>
+          <button
+            id="hud-toggle"
+            type="button"
+            aria-expanded="false"
+            aria-controls="hud-collapsible"
+            aria-label="Tampilkan info"
+          >
+            <span class="mi-slot" data-icon="menu"></span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        id="layers-popover"
+        role="dialog"
+        aria-label="Pengaturan tampilan peta"
+        aria-hidden="true"
+      >
+        <div class="layers-head">
+          <span id="layers-title">Tampilan Peta</span>
+          <button id="layers-reset-btn" type="button" aria-label="Kembalikan pengaturan default">
+            Reset
+          </button>
+        </div>
+        <div class="layers-quick">
+          <div class="layers-quick-row">
+            <span id="layers-lang-label" class="layers-quick-label"><span class="mi-slot" data-icon="globe"></span> Bahasa</span>
+            <button
+              id="lang-btn"
+              class="layers-quick-btn"
+              type="button"
+              aria-label="Ganti bahasa ID/EN"
+              title="Bahasa (ID / EN)"
+            >
+              ID
+            </button>
+          </div>
+          <div class="layers-quick-row">
+            <span id="layers-sound-label" class="layers-quick-label"><span class="mi-slot" data-icon="volumeHigh"></span> Suara Kereta</span>
+            <button
+              id="sound-btn"
+              class="layers-quick-btn"
+              type="button"
+              aria-label="Aktifkan atau bisukan suara"
+              aria-pressed="false"
+              title="Suara kereta"
+            >
+              <span class="mi-slot" data-icon="volumeOff"></span>
+            </button>
+          </div>
+        </div>
+        <div class="layers-list">
+          <label class="layer-toggle">
+            <span class="layer-label" data-layer-label="buildings"><span class="mi-slot" data-icon="city"></span> Bangunan 3D</span>
+            <input type="checkbox" data-layer="buildings" checked />
+            <span class="layer-switch" aria-hidden="true"></span>
+          </label>
+          <label class="layer-toggle">
+            <span class="layer-label" data-layer-label="roads"><span class="mi-slot" data-icon="road"></span> Jalan Utama</span>
+            <input type="checkbox" data-layer="roads" checked />
+            <span class="layer-switch" aria-hidden="true"></span>
+          </label>
+          <label class="layer-toggle">
+            <span class="layer-label" data-layer-label="labels"><span class="mi-slot" data-icon="label"></span> Label Stasiun</span>
+            <input type="checkbox" data-layer="labels" checked />
+            <span class="layer-switch" aria-hidden="true"></span>
+          </label>
+          <label class="layer-toggle">
+            <span class="layer-label" data-layer-label="landmarks"><span class="mi-slot" data-icon="landmark"></span> Landmark 3D</span>
+            <input type="checkbox" data-layer="landmarks" checked />
+            <span class="layer-switch" aria-hidden="true"></span>
+          </label>
+          <label class="layer-toggle">
+            <span class="layer-label" data-layer-label="weatherFx"><span class="mi-slot" data-icon="cloud"></span> Awan &amp; Hujan</span>
+            <input type="checkbox" data-layer="weatherFx" checked />
+            <span class="layer-switch" aria-hidden="true"></span>
+          </label>
+          <label class="layer-toggle">
+            <span class="layer-label" data-layer-label="alerts"><span class="mi-slot" data-icon="alert"></span> Ring Gangguan</span>
+            <input type="checkbox" data-layer="alerts" checked />
+            <span class="layer-switch" aria-hidden="true"></span>
+          </label>
+        </div>
+        <div class="layers-slider-section">
+          <div class="layers-slider-head">
+            <label for="train-size-slider" id="train-size-label">Ukuran Kereta</label>
+            <span id="train-size-val" class="layers-slider-val">2.5×</span>
+          </div>
+          <input
+            id="train-size-slider"
+            type="range"
+            min="0.3"
+            max="5.0"
+            step="0.1"
+            value="2.5"
+            aria-label="Ukuran Kereta"
+          />
+          <div class="layers-slider-ticks" aria-hidden="true">
+            <span class="layers-tick-min">0.3×</span>
+            <span class="layers-tick-mid">2.5×</span>
+            <span class="layers-tick-max">5.0×</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-meta">
+        <div id="weather"></div>
+        <span id="active-trains-count" title="Kereta aktif saat ini" aria-label="Kereta aktif saat ini">-- KA</span>
+      </div>
+
+      <div id="commute-bar" aria-label="Pintasan rute harian"></div>
+
+      <div id="search-wrap">
+        <input
+          id="search-input"
+          type="search"
+          role="combobox"
+          placeholder="Cari stasiun, KA, wisata"
+          autocomplete="off"
+          aria-label="Cari stasiun, kereta, atau tempat wisata"
+          aria-autocomplete="list"
+          aria-controls="search-results"
+          aria-expanded="false"
+        />
+        <kbd class="search-kbd kbd-hint" aria-hidden="true">/</kbd>
+        <div id="search-results" role="listbox" aria-label="Hasil pencarian"></div>
+      </div>
+
+      <div id="hud-collapsible">
+        <div id="legend" aria-label="Filter jalur KRL"></div>
+        <div class="hud-actions">
+          <button id="explore-btn" class="hud-btn" type="button" aria-label="Jelajahi wisata sekitar KRL">
+            <span class="hud-btn-icon mi-slot" data-icon="map" aria-hidden="true"></span>
+            <span class="hud-btn-label">Wisata</span>
+          </button>
+          <button id="route-btn" class="hud-btn" type="button" aria-label="Cari rute perjalanan">
+            <span class="hud-btn-icon mi-slot" data-icon="compass" aria-hidden="true"></span>
+            <span class="hud-btn-label">Rute</span>
+          </button>
+          <button id="locate-btn" class="hud-btn" type="button" aria-label="Cari stasiun terdekat">
+            <span class="hud-btn-icon mi-slot" data-icon="locate" aria-hidden="true"></span>
+            <span class="hud-btn-label">Terdekat</span>
+          </button>
+          <button id="random-train-btn" class="hud-btn" type="button" aria-label="Naik kereta acak">
+            <span class="hud-btn-icon mi-slot" data-icon="dice" aria-hidden="true"></span>
+            <span class="hud-btn-label">Acak</span>
+          </button>
+          <button id="news-btn" class="hud-btn" type="button" aria-label="Buka berita KRL">
+            <span class="hud-btn-icon mi-slot" data-icon="news" aria-hidden="true"></span>
+            <span class="hud-btn-label">Berita</span>
+          </button>
+          <button id="share-btn" class="hud-btn" type="button" aria-label="Bagikan tautan tampilan">
+            <span class="hud-btn-icon mi-slot" data-icon="share" aria-hidden="true"></span>
+            <span class="hud-btn-label">Bagikan</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <button
+      id="compass"
+      type="button"
+      aria-label="Hadap Utara (Reset kompas)"
+      title="U (0°) — Klik untuk menghadap Utara"
+    >
+      <svg id="compass-dial" viewBox="0 0 64 64" width="44" height="44" aria-hidden="true">
+        <!-- Outer & inner subtle bezel rings -->
+        <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(255, 255, 255, 0.14)" stroke-width="1" />
+        <circle cx="32" cy="32" r="22.5" fill="none" stroke="rgba(255, 255, 255, 0.06)" stroke-width="0.75" />
+        <!-- 12-tick bezel ring (8 minor 30-deg ticks + 3 cardinal E/S/W ticks + North label) -->
+        <g stroke="rgba(148, 149, 156, 0.45)" stroke-width="1" stroke-linecap="round">
+          <line x1="44.75" y1="9.92" x2="46" y2="7.75" />
+          <line x1="54.08" y1="19.25" x2="56.25" y2="18" />
+          <line x1="54.08" y1="44.75" x2="56.25" y2="46" />
+          <line x1="44.75" y1="54.08" x2="46" y2="56.25" />
+          <line x1="19.25" y1="54.08" x2="18" y2="56.25" />
+          <line x1="9.92" y1="44.75" x2="7.75" y2="46" />
+          <line x1="9.92" y1="19.25" x2="7.75" y2="18" />
+          <line x1="19.25" y1="9.92" x2="18" y2="7.75" />
+        </g>
+        <!-- Cardinal E/S/W ticks -->
+        <g stroke="rgba(255, 255, 255, 0.65)" stroke-width="1.4" stroke-linecap="round">
+          <line x1="55.5" y1="32" x2="60" y2="32" />
+          <line x1="32" y1="55.5" x2="32" y2="60" />
+          <line x1="4" y1="32" x2="8.5" y2="32" />
+        </g>
+        <!-- Crisp North marker at top of rotating dial -->
+        <text
+          id="compass-north-mark"
+          x="32"
+          y="10.2"
+          text-anchor="middle"
+          dominant-baseline="central"
+          fill="#e5484d"
+          font-family="'IBM Plex Mono', 'Public Sans', system-ui, sans-serif"
+          font-size="8.5"
+          font-weight="600"
+          letter-spacing="0.04em"
+        >U</text>
+        <!-- Flat South needle -->
+        <polygon points="32,50 27.6,32 36.4,32" fill="#52545a" />
+        <!-- Flat North needle -->
+        <polygon points="32,14.5 27.6,32 36.4,32" fill="#e5484d" />
+        <!-- Center pivot -->
+        <circle cx="32" cy="32" r="3.4" fill="#19191b" stroke="rgba(237, 237, 237, 0.35)" stroke-width="1" />
+        <circle cx="32" cy="32" r="1.35" fill="#ededed" />
+      </svg>
+      <span id="compass-deg" class="compass-cardinal" aria-hidden="true">U 0°</span>
+    </button>
+
+    <div id="camera-bar" class="camera-bar" role="group" aria-label="Preset sudut kamera">
+      <button class="camera-preset-btn active" type="button" data-cam-preset="diorama" aria-pressed="true">
+        Diorama
+      </button>
+      <button class="camera-preset-btn" type="button" data-cam-preset="manggarai" aria-pressed="false">
+        Manggarai
+      </button>
+      <button class="camera-preset-btn" type="button" data-cam-preset="topdown" aria-pressed="false">
+        Atas
+      </button>
+      <button class="camera-preset-btn" type="button" data-cam-preset="skyline" aria-pressed="false">
+        Skyline
+      </button>
+      <button
+        id="reset-view-btn"
+        class="camera-reset-btn"
+        type="button"
+        aria-label="Reset posisi kamera"
+        title="Reset kamera (R)"
+      >
+        <span class="mi-slot" data-icon="reset"></span>
+      </button>
+    </div>
+
+    <div id="pan-pad" class="pan-pad" role="group" aria-label="Geser peta (WASD / Panah)">
+      <button
+        class="pan-btn pan-up"
+        type="button"
+        data-pan="0,1"
+        aria-label="Geser atas"
+        title="Geser atas (W / ↑)"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 15l-6-6-6 6" />
+        </svg>
+      </button>
+      <button
+        class="pan-btn pan-left"
+        type="button"
+        data-pan="-1,0"
+        aria-label="Geser kiri"
+        title="Geser kiri (A / ←)"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 18l-6-6 6-6" />
+        </svg>
+      </button>
+      <button
+        id="pan-center-btn"
+        class="pan-btn pan-center"
+        type="button"
+        aria-label="Reset posisi peta"
+        title="Reset posisi peta (R) · Seret untuk geser 360°"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="5" />
+          <line x1="12" y1="3" x2="12" y2="6" />
+          <line x1="12" y1="18" x2="12" y2="21" />
+          <line x1="3" y1="12" x2="6" y2="12" />
+          <line x1="18" y1="12" x2="21" y2="12" />
+        </svg>
+      </button>
+      <button
+        class="pan-btn pan-right"
+        type="button"
+        data-pan="1,0"
+        aria-label="Geser kanan"
+        title="Geser kanan (D / →)"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 18l6-6-6-6" />
+        </svg>
+      </button>
+      <button
+        class="pan-btn pan-down"
+        type="button"
+        data-pan="0,-1"
+        aria-label="Geser bawah"
+        title="Geser bawah (S / ↓)"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+    </div>
+
+    <div id="playback" role="region" aria-label="Kontrol waktu simulasi">
+      <div class="playback-time">
+        <div id="clock">--:-- WIB</div>
+        <span id="crowd-pill" hidden><span class="status-dot" aria-hidden="true"></span><span class="crowd-label">Ramai</span></span>
+      </div>
+
+      <button
+        id="play-pause-btn"
+        type="button"
+        aria-label="Jeda atau lanjutkan simulasi"
+        aria-pressed="false"
+      >
+        <span class="mi-slot" data-icon="pause"></span>
+      </button>
+
+      <div class="speed-group" role="group" aria-label="Kecepatan simulasi">
+        <button class="speed-btn" type="button" data-speed="1">1×</button>
+        <button class="speed-btn" type="button" data-speed="5">5×</button>
+        <button class="speed-btn" type="button" data-speed="20">20×</button>
+        <button class="speed-btn" type="button" data-speed="60">60×</button>
+      </div>
+
+      <input
+        id="time-slider"
+        type="range"
+        min="0"
+        max="1439"
+        step="1"
+        value="450"
+        aria-label="Waktu simulasi WIB"
+        aria-valuetext="07:30 WIB"
+      />
+
+      <div class="preset-group" role="group" aria-label="Waktu preset">
+        <button class="preset-btn active" type="button" data-preset="live">Live</button>
+        <button class="preset-btn" type="button" data-preset="450">07:30</button>
+        <button class="preset-btn" type="button" data-preset="1080">18:00</button>
+        <button class="preset-btn" type="button" data-preset="1260">21:00</button>
+      </div>
+    </div>
+
+    <button id="zen-exit-btn" type="button" aria-label="Tampilkan antarmuka kembali">
+      Tampilkan UI <kbd class="kbd-hint">H</kbd>
+    </button>
+
+    <div id="tooltip" role="tooltip" aria-hidden="true"></div>
+    <div id="toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
