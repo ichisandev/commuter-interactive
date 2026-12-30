@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { toonMaterial } from './toon';
+import { architecturalMaterial } from './toon';
 import { buildSharedEdgeMap, computeSegmentOffsetPoints } from './corridor';
 
 type Stop = { st: string; min: number };
@@ -17,19 +17,9 @@ export type TrainData = {
   lines: Record<string, { color: string; stations?: string[]; segments?: string[][] }>;
 };
 
-type BoxPart = {
-  w: number;
-  h: number;
-  d: number;
-  x: number;
-  y: number;
-  z: number;
-  color?: [number, number, number];
-};
-
 const DWELL = 0.4; // minutes around a stop where the train sits at the station
-const BOGIE_BOTTOM_OFFSET = 7.1; // lowest bogie vertex in local KRL model (-5.8 - 1.3)
-const BASE_RAIL_TOP_Y = 22; // rail tube center y=14 + radius 8 (staggered +0.6 per line)
+const BOGIE_BOTTOM_OFFSET = 7.1; // lowest wheel vertex in local KRL model (-5.5 - 1.6)
+const BASE_RAIL_TOP_Y = 22; // rail top surface (staggered per line)
 const LINE_Y_STAGGER = 0.6;
 const LANE = 20; // double-track half-separation (opposing trains 40m apart)
 const OVERTAKE_RADIUS = 220;
@@ -38,7 +28,7 @@ const MAX_OVERTAKE_STEPS = 4;
 const OVERVIEW_NEAR_DIST = 4500;
 const OVERVIEW_FAR_DIST = 42000;
 
-const DAY_WIN_COLOR = new THREE.Color(0x111827);
+const DAY_WIN_COLOR = new THREE.Color(0x101722);
 const NIGHT_WIN_COLOR = new THREE.Color(0xffe28a);
 
 function carScaleX(cars?: number): number {
@@ -58,7 +48,7 @@ function overviewFactors(cameraDistance?: number): {
   }
   const t = Math.min(
     1,
-    (cameraDistance - OVERVIEW_NEAR_DIST) / (OVERVIEW_FAR_DIST - OVERVIEW_NEAR_DIST)
+    (cameraDistance - OVERVIEW_NEAR_DIST) / (OVERVIEW_FAR_DIST - OVERVIEW_NEAR_DIST),
   );
   const s = t * t * (3 - 2 * t);
   return {
@@ -68,150 +58,398 @@ function overviewFactors(cameraDistance?: number): {
   };
 }
 
-/** Merge axis-aligned box parts into a single non-indexed BufferGeometry. */
-function mergeBoxes(parts: BoxPart[]): THREE.BufferGeometry {
-  const hasColor = parts.some((p) => p.color !== undefined);
-  const posChunks: Float32Array[] = [];
-  const normChunks: Float32Array[] = [];
-  const colChunks: Float32Array[] = [];
-  let totalVerts = 0;
+type Vec3 = [number, number, number];
+type RGB = [number, number, number];
 
-  for (const p of parts) {
-    const box = new THREE.BoxGeometry(p.w, p.h, p.d).toNonIndexed();
-    const pos = box.getAttribute('position');
-    const norm = box.getAttribute('normal');
-    const count = pos.count;
-    const pArr = new Float32Array(count * 3);
-    const nArr = new Float32Array(count * 3);
-    const cArr = hasColor ? new Float32Array(count * 3) : null;
-    const col = p.color ?? [1, 1, 1];
+/**
+ * Lightweight procedural geometry accumulator using only BufferGeometry & BufferAttribute
+ * (keeps compatibility with headless test stubs while allowing beveled prisms,
+ * raked aerodynamic cab noses, diamond pantographs, and circular wheelsets).
+ */
+class MeshBuilder {
+  private positions: number[] = [];
+  private normals: number[] = [];
+  private colors: number[] = [];
+  private hasColors = false;
 
-    for (let i = 0; i < count; i++) {
-      const o = i * 3;
-      pArr[o] = pos.getX(i) + p.x;
-      pArr[o + 1] = pos.getY(i) + p.y;
-      pArr[o + 2] = pos.getZ(i) + p.z;
-      nArr[o] = norm.getX(i);
-      nArr[o + 1] = norm.getY(i);
-      nArr[o + 2] = norm.getZ(i);
-      if (cArr) {
-        cArr[o] = col[0];
-        cArr[o + 1] = col[1];
-        cArr[o + 2] = col[2];
-      }
+  private pushTri(a: Vec3, b: Vec3, c: Vec3, n: Vec3, col?: RGB) {
+    this.positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    this.normals.push(n[0], n[1], n[2], n[0], n[1], n[2], n[0], n[1], n[2]);
+    if (col) {
+      this.hasColors = true;
+      this.colors.push(col[0], col[1], col[2], col[0], col[1], col[2], col[0], col[1], col[2]);
+    } else if (this.hasColors) {
+      this.colors.push(1, 1, 1, 1, 1, 1, 1, 1, 1);
     }
-
-    posChunks.push(pArr);
-    normChunks.push(nArr);
-    if (cArr) colChunks.push(cArr);
-    totalVerts += count;
   }
 
-  const mergedPos = new Float32Array(totalVerts * 3);
-  const mergedNorm = new Float32Array(totalVerts * 3);
-  const mergedCol = hasColor ? new Float32Array(totalVerts * 3) : null;
-  let offset = 0;
+  /** Add a CCW quad (a -> b -> c -> d viewed from outside) with computed face normal. */
+  addQuad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, col?: RGB) {
+    const ux = b[0] - a[0],
+      uy = b[1] - a[1],
+      uz = b[2] - a[2];
+    const vx = c[0] - a[0],
+      vy = c[1] - a[1],
+      vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    const n: Vec3 = [nx, ny, nz];
+    this.pushTri(a, b, c, n, col);
+    this.pushTri(a, c, d, n, col);
+  }
 
-  for (let k = 0; k < posChunks.length; k++) {
-    const pArr = posChunks[k]!;
-    const nArr = normChunks[k]!;
-    mergedPos.set(pArr, offset);
-    mergedNorm.set(nArr, offset);
-    if (mergedCol) {
-      mergedCol.set(colChunks[k]!, offset);
+  /** Add an axis-aligned box centered at (cx, cy, cz). */
+  addBox(cx: number, cy: number, cz: number, w: number, h: number, d: number, col?: RGB) {
+    const x0 = cx - w * 0.5,
+      x1 = cx + w * 0.5;
+    const y0 = cy - h * 0.5,
+      y1 = cy + h * 0.5;
+    const z0 = cz - d * 0.5,
+      z1 = cz + d * 0.5;
+    this.addHexahedron(
+      [x0, y0, z0],
+      [x0, y0, z1],
+      [x0, y1, z1],
+      [x0, y1, z0],
+      [x1, y0, z0],
+      [x1, y0, z1],
+      [x1, y1, z1],
+      [x1, y1, z0],
+      col,
+    );
+  }
+
+  /** Add an arbitrary 8-corner hexahedron given -X face (0..3) and +X face (4..7) in (-y,-z),(-y,+z),(+y,+z),(+y,-z) order. */
+  addHexahedron(
+    a0: Vec3,
+    a1: Vec3,
+    a2: Vec3,
+    a3: Vec3,
+    b0: Vec3,
+    b1: Vec3,
+    b2: Vec3,
+    b3: Vec3,
+    col?: RGB,
+  ) {
+    // -X face (outward normal -X)
+    this.addQuad(a0, a1, a2, a3, col);
+    // +X face (outward normal +X)
+    this.addQuad(b1, b0, b3, b2, col);
+    // +Y top
+    this.addQuad(a3, a2, b2, b3, col);
+    // -Y bottom
+    this.addQuad(b0, b1, a1, a0, col);
+    // +Z right
+    this.addQuad(a1, b1, b2, a2, col);
+    // -Z left
+    this.addQuad(b0, a0, a3, b3, col);
+  }
+
+  /** Add a longitudinal Z-symmetric tapered prism between x0 and x1 (supports raked cab noses & roof bevels). */
+  addLongitudinalPrism(
+    x0: number,
+    yBot0: number,
+    yTop0: number,
+    zHalfBot0: number,
+    zHalfTop0: number,
+    x1: number,
+    yBot1: number,
+    yTop1: number,
+    zHalfBot1: number,
+    zHalfTop1: number,
+    col?: RGB,
+  ) {
+    const lo = Math.min(x0, x1);
+    const hi = Math.max(x0, x1);
+    const swap = x1 < x0;
+    const ybA = swap ? yBot1 : yBot0,
+      ytA = swap ? yTop1 : yTop0,
+      zbA = swap ? zHalfBot1 : zHalfBot0,
+      ztA = swap ? zHalfTop1 : zHalfTop0;
+    const ybB = swap ? yBot0 : yBot1,
+      ytB = swap ? yTop0 : yTop1,
+      zbB = swap ? zHalfBot0 : zHalfBot1,
+      ztB = swap ? zHalfTop0 : zHalfTop1;
+
+    this.addHexahedron(
+      [lo, ybA, -zbA],
+      [lo, ybA, zbA],
+      [lo, ytA, ztA],
+      [lo, ytA, -ztA],
+      [hi, ybB, -zbB],
+      [hi, ybB, zbB],
+      [hi, ytB, ztB],
+      [hi, ytB, -ztB],
+      col,
+    );
+  }
+
+  /** Add a box rotated around Z (for diamond pantograph arms and raked cab frames). */
+  addRotatedBoxZ(
+    cx: number,
+    cy: number,
+    cz: number,
+    w: number,
+    h: number,
+    d: number,
+    rotZ: number,
+    col?: RGB,
+  ) {
+    const hw = w * 0.5,
+      hh = h * 0.5,
+      hd = d * 0.5;
+    const c = Math.cos(rotZ),
+      s = Math.sin(rotZ);
+    const pt = (lx: number, ly: number, lz: number): Vec3 => [
+      cx + lx * c - ly * s,
+      cy + lx * s + ly * c,
+      cz + lz,
+    ];
+    this.addHexahedron(
+      pt(-hw, -hh, -hd),
+      pt(-hw, -hh, hd),
+      pt(-hw, hh, hd),
+      pt(-hw, hh, -hd),
+      pt(hw, -hh, -hd),
+      pt(hw, -hh, hd),
+      pt(hw, hh, hd),
+      pt(hw, hh, -hd),
+      col,
+    );
+  }
+
+  /** Add an 8-sided wheel cylinder aligned along the Z axis (for bogie wheelsets). */
+  addOctWheelZ(cx: number, cy: number, cz: number, radius: number, depth: number, col?: RGB) {
+    const segs = 8;
+    const z0 = cz - depth * 0.5;
+    const z1 = cz + depth * 0.5;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const x0 = cx + Math.cos(a0) * radius;
+      const y0 = cy + Math.sin(a0) * radius;
+      const x1 = cx + Math.cos(a1) * radius;
+      const y1 = cy + Math.sin(a1) * radius;
+      // Rim quad
+      this.addQuad([x0, y0, z1], [x1, y1, z1], [x1, y1, z0], [x0, y0, z0], col);
+      // Front (+Z) & back (-Z) disk triangles
+      this.pushTri([cx, cy, z1], [x0, y0, z1], [x1, y1, z1], [0, 0, 1], col);
+      this.pushTri([cx, cy, z0], [x1, y1, z0], [x0, y0, z0], [0, 0, -1], col);
     }
-    offset += pArr.length;
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(mergedNorm, 3));
-  if (mergedCol) {
-    geo.setAttribute('color', new THREE.BufferAttribute(mergedCol, 3));
+  toGeometry(): THREE.BufferGeometry {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.positions), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.normals), 3));
+    if (this.hasColors) {
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.colors), 3));
+    }
+    return geo;
   }
-  return geo;
 }
 
-/** Build the 6 merged geometries for a 4-car articulated KRL EMU (184m x 16m x 15m). */
+/**
+ * Build the 6 sculpted geometries for a 4-car articulated KRL EMU (~187m x 16m x 17.7m):
+ * beveled stainless-steel body shells, raked cab noses, non-overlapping KAI livery masks,
+ * detailed passenger & cab fenestration, aerodynamic HVAC roof pods, diamond pantographs,
+ * pleated gangways, and 8-sided wheelsets resting cleanly at y = -7.1.
+ */
 function buildKrlGeometries() {
   const carCenters = [-67.5, -22.5, 22.5, 67.5];
   const gangwayCenters = [-45, 0, 45];
   const pantoCenters = [-22.5, 22.5];
 
-  const shellParts: BoxPart[] = [];
-  const liveryParts: BoxPart[] = [];
-  const darkParts: BoxPart[] = [];
-  const roofParts: BoxPart[] = [];
-  const winParts: BoxPart[] = [];
+  const shell = new MeshBuilder();
+  const livery = new MeshBuilder();
+  const dark = new MeshBuilder();
+  const roof = new MeshBuilder();
+  const win = new MeshBuilder();
+  const light = new MeshBuilder();
 
   for (const cx of carCenters) {
-    shellParts.push({ w: 40, h: 10.5, d: 15.6, x: cx, y: 1.5, z: 0 });
-    liveryParts.push(
-      { w: 40.4, h: 2.6, d: 16.2, x: cx, y: -1.2, z: 0 },
-      { w: 40.2, h: 1.1, d: 15.9, x: cx, y: 6.2, z: 0 }
-    );
-    darkParts.push(
-      { w: 38, h: 2.8, d: 13.6, x: cx, y: -4.6, z: 0 },
-      { w: 8, h: 2.6, d: 14.4, x: cx - 12, y: -5.8, z: 0 },
-      { w: 8, h: 2.6, d: 14.4, x: cx + 12, y: -5.8, z: 0 }
-    );
-    roofParts.push(
-      { w: 11, h: 2.0, d: 9.6, x: cx - 10, y: 7.6, z: 0 },
-      { w: 11, h: 2.0, d: 9.6, x: cx + 10, y: 7.6, z: 0 }
-    );
-    for (const wx of [-12.2, 0, 12.2]) {
-      winParts.push({ w: 10.5, h: 3.2, d: 16.0, x: cx + wx, y: 2.6, z: 0 });
+    // 1. Beveled stainless body shell: lower skirt -> vertical side -> chamfered roof shoulder
+    shell.addLongitudinalPrism(cx - 20, -4.1, -3.2, 7.2, 7.75, cx + 20, -4.1, -3.2, 7.2, 7.75);
+    shell.addLongitudinalPrism(cx - 20, -3.2, 5.2, 7.75, 7.75, cx + 20, -3.2, 5.2, 7.75, 7.75);
+    shell.addLongitudinalPrism(cx - 20, 5.2, 6.75, 7.75, 6.05, cx + 20, 5.2, 6.75, 7.75, 6.05);
+
+    // Subtle stainless fluted side trim + 4 sliding passenger door frames per car
+    shell.addBox(cx, -3.0, 0, 39.6, 0.45, 15.8);
+    for (const dx of [-13.8, -4.6, 4.6, 13.8]) {
+      shell.addBox(cx + dx, 1.0, 0, 5.0, 7.8, 15.72);
+    }
+
+    // 2. Non-coplanar KAI livery waistband & upper cant-rail stripe
+    livery.addBox(cx, -1.35, 0, 40.3, 2.2, 15.94);
+    livery.addBox(cx, 5.15, 0, 40.2, 0.85, 15.84);
+
+    // 3. Door windows & wide passenger saloon windows (proud of shell, zero overlap with livery)
+    for (const dx of [-13.8, -4.6, 4.6, 13.8]) {
+      win.addBox(cx + dx, 2.35, 0, 3.8, 3.3, 15.98);
+    }
+    for (const wx of [-9.2, 0, 9.2]) {
+      win.addBox(cx + wx, 2.55, 0, 3.4, 2.75, 15.98);
+    }
+
+    // 4. Aerodynamic sloped rooftop HVAC pods (2 per car) with recessed dark louver bands
+    for (const ax of [-9.8, 9.8]) {
+      roof.addLongitudinalPrism(
+        cx + ax - 6.0, 6.7, 8.15, 4.4, 3.5,
+        cx + ax - 4.4, 6.7, 8.15, 4.4, 3.5,
+      );
+      roof.addBox(cx + ax, 7.42, 0, 8.8, 1.45, 7.6);
+      roof.addLongitudinalPrism(
+        cx + ax + 4.4, 6.7, 8.15, 4.4, 3.5,
+        cx + ax + 6.0, 6.7, 8.15, 4.4, 3.5,
+      );
+      dark.addBox(cx + ax, 7.45, 0, 7.2, 0.65, 8.1);
+    }
+
+    // 5. Underframe chassis, VVVF equipment boxes, twin bogies & real wheelsets (bottom y = -7.1)
+    dark.addBox(cx, -4.5, 0, 38.2, 2.3, 12.8);
+    dark.addBox(cx - 2.5, -5.0, -4.5, 11.5, 1.8, 3.4);
+    dark.addBox(cx + 3.0, -5.0, 4.5, 9.8, 1.8, 3.4);
+
+    for (const bx of [-12.2, 12.2]) {
+      const bCenter = cx + bx;
+      // Bogie side frames & central bolster
+      dark.addBox(bCenter, -5.35, -6.1, 9.6, 1.7, 1.4);
+      dark.addBox(bCenter, -5.35, 6.1, 9.6, 1.7, 1.4);
+      dark.addBox(bCenter, -5.2, 0, 3.2, 1.6, 12.4);
+      // 2 wheelsets per bogie: radius 1.6 centered at y = -5.5 -> lowest vertex y = -7.1
+      for (const wx of [-2.9, 2.9]) {
+        dark.addOctWheelZ(bCenter + wx, -5.5, -5.4, 1.6, 1.2);
+        dark.addOctWheelZ(bCenter + wx, -5.5, 5.4, 1.6, 1.2);
+        dark.addOctWheelZ(bCenter + wx, -5.5, 0, 0.55, 10.6);
+      }
     }
   }
 
+  // Pleated rubber articulated gangways between cars (3 bellows ribs per gap)
   for (const gx of gangwayCenters) {
-    darkParts.push({ w: 5.6, h: 8.8, d: 11.4, x: gx, y: 1.2, z: 0 });
+    for (const rib of [-1.6, 0, 1.6]) {
+      dark.addBox(gx + rib, 1.2, 0, 1.1, 8.6, 11.4);
+    }
+    dark.addBox(gx, 1.2, 0, 5.2, 7.8, 10.2);
   }
 
+  // High-voltage roof busbar conduit + insulators spanning cars 2 & 3
+  roof.addBox(0, 7.05, -3.2, 72, 0.45, 0.7);
+  for (const ix of [-32, -16, 16, 32]) {
+    dark.addBox(ix, 6.85, -3.2, 0.9, 0.65, 1.1);
+  }
+
+  // Authentic diamond-frame pantographs on cars 2 & 3
   for (const px of pantoCenters) {
-    darkParts.push(
-      { w: 6.2, h: 0.7, d: 8.4, x: px, y: 7.2, z: 0 },
-      { w: 4.4, h: 1.4, d: 6.0, x: px - 0.8, y: 8.2, z: 0 },
-      { w: 5.2, h: 0.9, d: 7.2, x: px + 0.4, y: 9.2, z: 0 },
-      { w: 1.4, h: 0.5, d: 9.8, x: px, y: 9.8, z: 0 }
-    );
+    // Base frame + ceramic insulator mounts
+    dark.addBox(px, 6.95, 0, 6.4, 0.55, 8.0);
+    // Lower V-arms rising outward (-X & +X) from y=7.1 to y=8.9
+    dark.addRotatedBoxZ(px - 1.4, 8.0, -2.2, 3.8, 0.45, 0.55, -0.58);
+    dark.addRotatedBoxZ(px - 1.4, 8.0, 2.2, 3.8, 0.45, 0.55, -0.58);
+    dark.addRotatedBoxZ(px + 1.4, 8.0, -2.2, 3.8, 0.45, 0.55, 0.58);
+    dark.addRotatedBoxZ(px + 1.4, 8.0, 2.2, 3.8, 0.45, 0.55, 0.58);
+    // Upper diamond V-arms converging inward from y=8.9 to y=10.5
+    dark.addRotatedBoxZ(px - 1.4, 9.7, -2.0, 3.6, 0.4, 0.5, 0.56);
+    dark.addRotatedBoxZ(px - 1.4, 9.7, 2.0, 3.6, 0.4, 0.5, 0.56);
+    dark.addRotatedBoxZ(px + 1.4, 9.7, -2.0, 3.6, 0.4, 0.5, -0.56);
+    dark.addRotatedBoxZ(px + 1.4, 9.7, 2.0, 3.6, 0.4, 0.5, -0.56);
+    // Twin carbon collector contact strips at y = 10.65
+    dark.addBox(px - 0.55, 10.65, 0, 0.6, 0.35, 9.4);
+    dark.addBox(px + 0.55, 10.65, 0, 0.6, 0.35, 9.4);
   }
 
-  // Front & rear tapered cab roofs, colored cab face frames, windshields, and coupler aprons (-92..+92)
+  // Sculpted aerodynamic raked cab noses at front (+X) and rear (-X)
   for (const dir of [-1, 1] as const) {
-    shellParts.push({ w: 2.8, h: 1.1, d: 13.4, x: dir * 88, y: 7.0, z: 0 });
-    liveryParts.push({ w: 0.6, h: 10.2, d: 15.8, x: dir * 87.8, y: 1.5, z: 0 });
-    winParts.push({ w: 2.0, h: 3.8, d: 12.8, x: dir * 87.2, y: 2.8, z: 0 });
-    darkParts.push(
-      { w: 4.4, h: 2.2, d: 11.0, x: dir * 89.8, y: -4.6, z: 0 },
-      { w: 1.6, h: 1.2, d: 3.0, x: dir * 91.2, y: -4.8, z: 0 }
+    // Lower cab apron tapering cleanly toward nose tip (±92.0)
+    shell.addLongitudinalPrism(
+      dir * 87.5, -3.5, 0.65, 7.75, 7.75,
+      dir * 92.0, -3.5, 0.65, 6.65, 6.85,
     );
+    // Raked upper cab fascia sloping backward from ±91.8 at waist to ±88.4 at brow
+    shell.addHexahedron(
+      [dir === 1 ? 87.5 : -91.8, 0.65, -7.75],
+      [dir === 1 ? 87.5 : -91.8, 0.65, 7.75],
+      [dir === 1 ? 87.5 : -88.4, 5.4, 6.7],
+      [dir === 1 ? 87.5 : -88.4, 5.4, -6.7],
+      [dir === 1 ? 91.8 : -87.5, 0.65, -6.85],
+      [dir === 1 ? 91.8 : -87.5, 0.65, 6.85],
+      [dir === 1 ? 88.4 : -87.5, 5.4, 6.1],
+      [dir === 1 ? 88.4 : -87.5, 5.4, -6.1],
+    );
+    // Tapered cab roof dome blending seamlessly into car roofline
+    shell.addLongitudinalPrism(
+      dir * 87.5, 5.4, 6.75, 7.2, 6.05,
+      dir * 89.2, 5.4, 6.45, 6.3, 5.4,
+    );
+
+    // Non-overlapping KAI livery cab mask: lower bumper apron + left/right A-pillar cheek bands + top brow bar
+    livery.addLongitudinalPrism(
+      dir * 87.5, -2.55, 0.72, 7.92, 7.92,
+      dir * 92.18, -2.55, 0.72, 6.82, 7.02,
+    );
+    // Left & right A-pillar cheek bands framing the open windshield area
+    for (const side of [-1, 1] as const) {
+      livery.addRotatedBoxZ(
+        dir * 90.0, 2.9, side * 5.85,
+        0.55, 4.9, 2.0,
+        dir * 0.62,
+      );
+    }
+    // Top destination-brow visor band
+    livery.addBox(dir * 88.6, 5.05, 0, 1.5, 0.95, 12.6);
+
+    // Twin driver cab windshields (left & right panes cleanly proud of raked fascia, separated by center mullion)
+    for (const side of [-1, 1] as const) {
+      win.addRotatedBoxZ(
+        dir * 90.4, 2.6, side * 2.55,
+        0.45, 3.25, 4.2,
+        dir * 0.62,
+      );
+    }
+    // Side cab driver windows
+    win.addBox(dir * 84.5, 2.5, 0, 3.6, 2.8, 15.98);
+
+    // Lower cowcatcher / obstacle deflector skirt & Scharfenberg coupler assembly
+    dark.addLongitudinalPrism(
+      dir * 87.5, -5.2, -3.5, 6.6, 7.1,
+      dir * 91.9, -5.2, -3.5, 5.6, 6.2,
+    );
+    dark.addBox(dir * 92.4, -4.5, 0, 2.2, 1.25, 2.8);
+    // Radio antenna fin on cab roof
+    roof.addBox(dir * 85.2, 7.2, 0, 1.4, 1.0, 0.45);
   }
 
-  const lightParts: BoxPart[] = [
-    // Twin warm-white headlights + top amber destination LED at front (+X)
-    { w: 0.8, h: 1.3, d: 2.2, x: 88.2, y: -1.4, z: -4.5, color: [1, 0.97, 0.78] },
-    { w: 0.8, h: 1.3, d: 2.2, x: 88.2, y: -1.4, z: 4.5, color: [1, 0.97, 0.78] },
-    { w: 0.7, h: 1.1, d: 6.2, x: 88.1, y: 5.4, z: 0, color: [1, 0.85, 0.45] },
-    // Twin red taillights at rear (-X)
-    { w: 0.8, h: 1.3, d: 2.2, x: -88.2, y: -1.4, z: -4.5, color: [1, 0.22, 0.22] },
-    { w: 0.8, h: 1.3, d: 2.2, x: -88.2, y: -1.4, z: 4.5, color: [1, 0.22, 0.22] },
-  ];
+  // Crisp LED headlights, marker lamps, and cab destination matrix
+  // Front (+X)
+  light.addBox(92.25, -1.15, -4.2, 0.5, 1.1, 1.9, [1, 0.97, 0.82]);
+  light.addBox(92.25, -1.15, 4.2, 0.5, 1.1, 1.9, [1, 0.97, 0.82]);
+  light.addBox(92.2, 0.1, -5.6, 0.4, 0.55, 0.9, [1, 0.94, 0.72]);
+  light.addBox(92.2, 0.1, 5.6, 0.4, 0.55, 0.9, [1, 0.94, 0.72]);
+  light.addBox(89.4, 5.05, 0, 0.5, 0.75, 5.6, [1, 0.84, 0.42]);
+  // Rear (-X)
+  light.addBox(-92.25, -1.15, -4.2, 0.5, 1.1, 1.9, [1, 0.18, 0.18]);
+  light.addBox(-92.25, -1.15, 4.2, 0.5, 1.1, 1.9, [1, 0.18, 0.18]);
+  light.addBox(-89.4, 5.05, 0, 0.5, 0.7, 4.4, [0.95, 0.35, 0.25]);
 
   return {
-    shellGeo: mergeBoxes(shellParts),
-    liveryGeo: mergeBoxes(liveryParts),
-    darkGeo: mergeBoxes(darkParts),
-    roofGeo: mergeBoxes(roofParts),
-    winGeo: mergeBoxes(winParts),
-    lightGeo: mergeBoxes(lightParts),
+    shellGeo: shell.toGeometry(),
+    liveryGeo: livery.toGeometry(),
+    darkGeo: dark.toGeometry(),
+    roofGeo: roof.toGeometry(),
+    winGeo: win.toGeometry(),
+    lightGeo: light.toGeometry(),
   };
 }
 
 export function createTrains(
   scene: THREE.Scene,
   data: TrainData,
-  project: (lat: number, lon: number) => { x: number; z: number }
+  project: (lat: number, lon: number) => { x: number; z: number },
 ): {
   update(simMinutes: number, cameraDistance?: number): void;
   positions(): Array<{ id: string; x: number; z: number }>;
@@ -233,10 +471,6 @@ export function createTrains(
     coords[code] = project(st.lat, st.lon);
   }
 
-  // Per-line rail elevation and Catmull-Rom track curves (matching map.ts geometry + corridor offsets).
-  // Index all same-segment (aId, bId) pairs (choosing shortest span for loops like
-  // Cikarang's duplicate KPB) so skipped-station hops (e.g. closed KAT, BST express)
-  // still follow the curved rail geometry instead of straight chords.
   const lineIndexByKey = new Map<string, number>();
   type CurveRef = { curve: THREE.CatmullRomCurve3; u0: number; u1: number; span: number };
   const trackCurveMap = new Map<string, CurveRef>();
@@ -274,7 +508,6 @@ export function createTrains(
           if (!prevBwd || span < prevBwd.span) {
             trackCurveMap.set(bwdKey, { curve, u0: u1, u1: u0, span });
           }
-          // Line-agnostic fallback for off-line depot/positioning hops
           const anyFwd = `${aId}\0${bId}`;
           const prevAnyFwd = anyLineCurveMap.get(anyFwd);
           if (!prevAnyFwd || span < prevAnyFwd.span) {
@@ -314,7 +547,6 @@ export function createTrains(
     const color = new THREE.Color(data.lines[t.line]?.color ?? '#ffffff');
     const lineIdx = lineIndexByKey.get(t.line) ?? 0;
     const railTopY = BASE_RAIL_TOP_Y + lineIdx * LINE_Y_STAGGER;
-    // Segment endpoints in world coords (+ optional curved track ref), null where a station is unknown.
     const segs = stops.slice(0, -1).map((s, i) => {
       const nextSt = stops[i + 1]!.st;
       const a = coords[s.st];
@@ -331,11 +563,40 @@ export function createTrains(
 
   const { shellGeo, liveryGeo, darkGeo, roofGeo, winGeo, lightGeo } = buildKrlGeometries();
 
-  const shellMat = toonMaterial({ color: 0xe6ebf2, emissive: 0x000000, emissiveIntensity: 0 });
-  const liveryMat = toonMaterial({ emissive: 0x000000, emissiveIntensity: 0 });
-  const darkMat = toonMaterial({ color: 0x1e293b, emissive: 0x000000, emissiveIntensity: 0 });
-  const roofMat = toonMaterial({ color: 0xcbd5e1, emissive: 0x000000, emissiveIntensity: 0 });
-  const winMat = toonMaterial({ color: 0x111827, emissive: 0x000000, emissiveIntensity: 0 });
+  const shellMat = architecturalMaterial({
+    color: 0xd4dae2,
+    roughness: 0.36,
+    metalness: 0.42,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const liveryMat = architecturalMaterial({
+    roughness: 0.44,
+    metalness: 0.16,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const darkMat = architecturalMaterial({
+    color: 0x1c2028,
+    roughness: 0.84,
+    metalness: 0.24,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const roofMat = architecturalMaterial({
+    color: 0x7c8591,
+    roughness: 0.72,
+    metalness: 0.16,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const winMat = architecturalMaterial({
+    color: 0x101722,
+    roughness: 0.14,
+    metalness: 0.28,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
   const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true });
 
   const shellMesh = new THREE.InstancedMesh(shellGeo, shellMat, ids.length);
@@ -344,13 +605,16 @@ export function createTrains(
   const roofMesh = new THREE.InstancedMesh(roofGeo, roofMat, ids.length);
   const winMesh = new THREE.InstancedMesh(winGeo, winMat, ids.length);
   const lightMesh = new THREE.InstancedMesh(lightGeo, lightMat, ids.length);
+  shellMesh.castShadow = true;
+  shellMesh.receiveShadow = true;
+  roofMesh.castShadow = true;
   const meshes = [shellMesh, liveryMesh, darkMesh, roofMesh, winMesh, lightMesh];
 
-  const beaconGeo = new THREE.RingGeometry(110, 142, 32);
+  const beaconGeo = new THREE.RingGeometry(94, 104, 40);
   const beaconMat = new THREE.MeshBasicMaterial({
-    color: 0xfef08a,
+    color: 0xededed,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -404,7 +668,6 @@ export function createTrains(
   let lastSimMinutes = 0;
   let lastCameraDistance: number | undefined;
   let currentOverviewS = 0;
-  let currentOverviewScaleYZ = 1;
   let userSizeScale = 1.0;
 
   function syncBeacon() {
@@ -413,14 +676,12 @@ export function createTrains(
       beaconMesh.visible = false;
       return;
     }
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const wave = Math.sin(now * 0.006);
     const sizeFactor = Math.max(0.7, userSizeScale * 0.85 + 0.15);
-    const pulse = (1 + 0.14 * wave) * (1 + 0.65 * currentOverviewS) * sizeFactor;
+    const ringScale = (1 + 0.55 * currentOverviewS) * sizeFactor;
     beaconMesh.visible = true;
     beaconMesh.position.set(entry.x, entry.railTopY + 1.5, entry.z);
-    beaconMesh.scale.set(pulse, pulse, 1);
-    beaconMat.opacity = 0.72 + 0.23 * wave;
+    beaconMesh.scale.set(ringScale, ringScale, 1);
+    beaconMat.opacity = 0.88;
   }
 
   function update(simMinutes: number, cameraDistance?: number) {
@@ -428,9 +689,7 @@ export function createTrains(
     lastCameraDistance = cameraDistance;
     const overview = overviewFactors(cameraDistance);
     currentOverviewS = overview.s;
-    currentOverviewScaleYZ = overview.scaleYZ;
 
-    // Normalize t and try t-1440, t, t+1440 so overnight runs match without allocating arrays.
     const base = ((simMinutes % 1440) + 1440) % 1440;
     active.length = 0;
     activeById.clear();
@@ -458,7 +717,6 @@ export function createTrains(
         const first = stops[0]!,
           last = stops[stops.length - 1]!;
         if (t < first.min - DWELL || t > last.min + DWELL) continue;
-        // binary search: last stop index with min <= t (stops are monotonic)
         let lo = 0,
           hi = stops.length - 1;
         while (lo < hi) {
@@ -466,7 +724,6 @@ export function createTrains(
           if (stops[mid]!.min <= t) lo = mid;
           else hi = mid - 1;
         }
-        // Clamp per-segment dwell so short 1-min hops never jump abruptly on departure/arrival.
         const segDurLo =
           lo + 1 < stops.length ? Math.max(0.01, stops[lo + 1]!.min - stops[lo]!.min) : 10;
         const segDurPrev =
@@ -487,8 +744,6 @@ export function createTrains(
 
         if (nearIdx >= 0) {
           const c = coords[stops[nearIdx]!.st];
-          // Keep incoming heading/lane while arriving or dwelling at final terminus;
-          // switch to outgoing segment only when departing an earlier stop.
           const useArrivalEnd =
             nearIdx === stops.length - 1 || (nearIdx > 0 && t < stops[nearIdx]!.min);
           const segIdx = useArrivalEnd ? Math.max(0, nearIdx - 1) : Math.min(nearIdx, segs.length - 1);
@@ -552,11 +807,8 @@ export function createTrains(
       if (found) {
         counts[train.line] = (counts[train.line] ?? 0) + 1;
         const visible = visibleLine === null || train.line === visibleLine;
-        // keep right relative to travel direction; opposing trains on the same
-        // corridor land on opposite sides and never touch
         x += -dz * LANE;
         z += dx * LANE;
-        // Only visible trains participate in same-direction overtake nudging
         if (visible) {
           for (let step = 0; step < MAX_OVERTAKE_STEPS; step++) {
             let collided = false;
@@ -632,7 +884,6 @@ export function createTrains(
       for (const entry of active) {
         if (!entry.visible) continue;
         pos.set(entry.x, entry.y, entry.z);
-        // Reject targets behind the camera ray origin
         if (ray.direction) {
           const dot =
             (pos.x - ray.origin.x) * ray.direction.x +
@@ -664,11 +915,11 @@ export function createTrains(
       winMat.emissive.copy(NIGHT_WIN_COLOR);
       winMat.emissiveIntensity = n * 1.6;
       shellMat.emissive.setHex(0x283044);
-      shellMat.emissiveIntensity = n * 0.45;
+      shellMat.emissiveIntensity = n * 0.12;
       liveryMat.emissive.setHex(0x202636);
-      liveryMat.emissiveIntensity = n * 0.45;
+      liveryMat.emissiveIntensity = n * 0.18;
       roofMat.emissive.setHex(0x334155);
-      roofMat.emissiveIntensity = n * 0.3;
+      roofMat.emissiveIntensity = n * 0.08;
     },
     setVisibleLine(lineKey: string | null) {
       visibleLine = lineKey;
