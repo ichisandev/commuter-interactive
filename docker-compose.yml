@@ -1,0 +1,7 @@
+services:
+  commuter-interactive:
+    build: .
+    container_name: commuter-interactive
+    restart: unless-stopped
+    ports:
+      - "8870:80"

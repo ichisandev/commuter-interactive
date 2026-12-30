@@ -1,0 +1,9 @@
+.git
+.gitignore
+data/
+scripts/
+app/node_modules
+app/dist
+.claude
+.taste-skill
+*.md
