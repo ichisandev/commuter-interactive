@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 
-// Shared 3-step cel gradient (per threejs-materials skill: scalar data,
-// NearestFilter for hard toon steps).
-const steps = new Uint8Array([90, 170, 255]);
-const gradientMap = new THREE.DataTexture(steps, 3, 1, THREE.RedFormat);
-gradientMap.minFilter = THREE.NearestFilter;
-gradientMap.magFilter = THREE.NearestFilter;
-gradientMap.needsUpdate = true;
-
-export function toonMaterial(params: THREE.MeshToonMaterialParameters = {}) {
-  return new THREE.MeshToonMaterial({ gradientMap, ...params });
+/**
+ * Architectural PBR material factory replacing the 3-step toon shader.
+ * Uses matte mineral defaults so painted rail stock, concrete massing,
+ * and terrain read with natural light and shadow.
+ */
+export function architecturalMaterial(
+  params: THREE.MeshStandardMaterialParameters = {},
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    roughness: 0.88,
+    metalness: 0.04,
+    ...params,
+  });
 }
+
+export const toonMaterial = architecturalMaterial;

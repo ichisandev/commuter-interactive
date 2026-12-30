@@ -1,19 +1,56 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { project } from './geo';
-import { toonMaterial } from './toon';
+import { architecturalMaterial } from './toon';
 
 type LatLon = readonly [number, number];
+
+function seededHash(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function createBoardGrainTexture(): THREE.DataTexture {
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      // Subtle 3-4% mineral paper/stone luminance grain around neutral white
+      const fine = seededHash(x * 19.3 + y * 97.7) - 0.5;
+      const coarse =
+        Math.sin((x / size) * Math.PI * 4) * Math.cos((y / size) * Math.PI * 4) * 0.25;
+      const val = Math.round(248 + fine * 10 + coarse * 6);
+      const clamped = Math.max(232, Math.min(255, val));
+      data[idx] = clamped;
+      data[idx + 1] = clamped;
+      data[idx + 2] = Math.max(228, clamped - 2);
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(320, 320);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 // Build a flat horizontal quad-strip BufferGeometry in XZ along a polyline.
 // `offsetLeft` / `offsetRight` are signed offsets along the left-hand XZ normal
 // N = (tz, -tx) (points seaward when tracing coastline SW -> N -> E).
-// Requires offsetRight < offsetLeft so triangles remain wound front-facing (+Y).
+// `taperEnds` smoothly narrows the first and last 2 vertices down to 25% width
+// so river channels never terminate as blunt thick paint strokes.
 function buildRibbonGeometry(
   pointsXZ: ReadonlyArray<{ x: number; z: number }>,
   offsetLeft: number,
   offsetRight: number,
   y: number,
+  taperEnds = false,
 ): THREE.BufferGeometry {
   const n = pointsXZ.length;
   const positions = new Float32Array(n * 2 * 3);
@@ -27,7 +64,6 @@ function buildRibbonGeometry(
     const dx = p1.x - p0.x;
     const dz = p1.z - p0.z;
     const len = Math.hypot(dx, dz) || 1;
-    // Left-hand normal in XZ (looking down from +Y): (dz, -dx)
     segNormals.push({ nx: dz / len, nz: -dx / len });
   }
 
@@ -39,22 +75,27 @@ function buildRibbonGeometry(
     const mLen = Math.hypot(mx, mz) || 1;
     mx /= mLen;
     mz /= mLen;
-    // Clamp miter scale so sharp corners never spike or fold
     const dot = mx * nNext.nx + mz * nNext.nz;
     const miterScale = 1 / Math.max(0.55, dot);
     const nx = mx * miterScale;
     const nz = mz * miterScale;
 
+    let endScale = 1;
+    if (taperEnds && n >= 6) {
+      const edgeDist = Math.min(i, n - 1 - i);
+      if (edgeDist === 0) endScale = 0.25;
+      else if (edgeDist === 1) endScale = 0.55;
+      else if (edgeDist === 2) endScale = 0.82;
+    }
+
     const p = pointsXZ[i]!;
     const base = i * 6;
-    // Left vertex (more positive along N)
-    positions[base] = p.x + nx * offsetLeft;
+    positions[base] = p.x + nx * offsetLeft * endScale;
     positions[base + 1] = y;
-    positions[base + 2] = p.z + nz * offsetLeft;
-    // Right vertex (less positive along N)
-    positions[base + 3] = p.x + nx * offsetRight;
+    positions[base + 2] = p.z + nz * offsetLeft * endScale;
+    positions[base + 3] = p.x + nx * offsetRight * endScale;
     positions[base + 4] = y;
-    positions[base + 5] = p.z + nz * offsetRight;
+    positions[base + 5] = p.z + nz * offsetRight * endScale;
 
     normals[base] = 0;
     normals[base + 1] = 1;
@@ -68,7 +109,6 @@ function buildRibbonGeometry(
       const b = a + 1;
       const c = a + 2;
       const d = a + 3;
-      // Winding verified: (R0 -> R1 -> L0) has cross product (0, +1, 0)
       indices.push(b, d, a, d, c, a);
     }
   }
@@ -80,40 +120,131 @@ function buildRibbonGeometry(
   return geo;
 }
 
-function groundDecalMaterial(color: number, order: number): THREE.MeshToonMaterial {
-  const mat = toonMaterial({ color });
-  mat.depthWrite = false;
-  mat.polygonOffset = true;
-  mat.polygonOffsetFactor = -order;
-  mat.polygonOffsetUnits = -order;
+function groundDecalMaterial(
+  color: number,
+  order: number,
+  extra: THREE.MeshStandardMaterialParameters = {},
+): THREE.MeshStandardMaterial {
+  const mat = architecturalMaterial({
+    color,
+    roughness: 0.94,
+    metalness: 0.0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -0.25,
+    polygonOffsetUnits: -order * 2,
+    ...extra,
+  });
   return mat;
 }
 
-// Project [lat, lon] loop into a smooth organic horizontal Shape mesh at height y.
-function createOrganicLayer(
+function createOrganicLayerMesh(
   latLons: ReadonlyArray<LatLon>,
   y: number,
   color: number,
-  segments = 64,
-  order = y < 0.4 ? 1 : y < 0.6 ? 2 : 3,
+  segments: number,
+  order: number,
+  scaleAboutCenter = 1,
+  opacity = 1,
 ): THREE.Mesh {
   const pts2D = latLons.map(([lat, lon]) => {
     const p = project(lat, lon);
-    // Shape lives in XY; rotated -90° about X maps shapeY -> -z
     return new THREE.Vector2(p.x, -p.z);
   });
   const first = pts2D[0];
   if (!first) return new THREE.Mesh();
-  const curve = new THREE.SplineCurve([...pts2D, first]);
+
+  let workingPts = pts2D;
+  if (scaleAboutCenter !== 1) {
+    const cx = pts2D.reduce((s, p) => s + p.x, 0) / pts2D.length;
+    const cy = pts2D.reduce((s, p) => s + p.y, 0) / pts2D.length;
+    workingPts = pts2D.map(
+      (p) => new THREE.Vector2(cx + (p.x - cx) * scaleAboutCenter, cy + (p.y - cy) * scaleAboutCenter),
+    );
+  }
+
+  const curve = new THREE.SplineCurve([...workingPts, workingPts[0]!]);
   const sampled = curve.getPoints(segments);
   const shape = new THREE.Shape(sampled);
   const mesh = new THREE.Mesh(
     new THREE.ShapeGeometry(shape),
-    groundDecalMaterial(color, order),
+    groundDecalMaterial(
+      color,
+      order,
+      opacity < 1 ? { transparent: true, opacity } : {},
+    ),
   );
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = y;
   mesh.renderOrder = order;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+// Add a clean urban land-cover polygon
+function addSoftUrbanPatch(
+  scene: THREE.Scene,
+  latLons: ReadonlyArray<LatLon>,
+  y: number,
+  color: number,
+  segments: number,
+  order: number,
+): void {
+  const core = createOrganicLayerMesh(latLons, y, color, segments, order, 1, 1);
+  scene.add(core);
+}
+
+// Build a layered, smooth-shaded volcanic ridge massif with vertex-colored elevation gradient.
+function createMountainMassif(
+  radius: number,
+  height: number,
+  seed: number,
+): THREE.Mesh {
+  const radialSegs = 20;
+  const heightSegs = 5;
+  const geo = new THREE.ConeGeometry(radius, height, radialSegs, heightSegs, false);
+  const pos = geo.getAttribute('position');
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+
+  const baseColor = new THREE.Color(0x445047);
+  const ridgeColor = new THREE.Color(0x5b665f);
+  const tmpColor = new THREE.Color();
+
+  for (let i = 0; i < count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const hNorm = Math.max(0, Math.min(1, (y + height * 0.5) / height));
+    const angle = Math.atan2(z, x);
+
+    // Gentle ridge ribs on mid-slopes while keeping apex and base clean
+    const rib =
+      Math.sin(angle * 3 + seed * 1.7) * 0.09 +
+      Math.cos(angle * 5 - seed * 2.3) * 0.05;
+    const radialScale = 1 + rib * Math.sin(hNorm * Math.PI);
+    const nx = x * radialScale;
+    const nz = z * radialScale;
+    const ny = hNorm > 0.92 ? y - height * 0.04 : y + rib * height * 0.04 * (1 - hNorm);
+    pos.setXYZ(i, nx, ny, nz);
+
+    tmpColor.copy(baseColor).lerp(ridgeColor, Math.pow(hNorm, 0.85));
+    colors[i * 3] = tmpColor.r;
+    colors[i * 3 + 1] = tmpColor.g;
+    colors[i * 3 + 2] = tmpColor.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+
+  const mat = architecturalMaterial({
+    vertexColors: true,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   return mesh;
 }
 
@@ -121,13 +252,18 @@ export function createScene() {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.18;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.style.touchAction = 'none';
   const mount = document.getElementById('map-viewport') ?? document.body;
   mount.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b0e14);
-  scene.fog = new THREE.Fog(0x0b0e14, 28000, 96000);
+  scene.background = new THREE.Color(0x161b24);
+  scene.fog = new THREE.Fog(0x161b24, 22000, 88000);
 
   const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 10, 260000);
   camera.position.set(0, 11500, 15000);
@@ -141,40 +277,43 @@ export function createScene() {
   controls.maxDistance = 90000;
   controls.update();
 
-  // Rich tropical countryside green base terrain
+  // Matte architectural mineral base terrain with subtle grain
+  const grainTex = createBoardGrainTexture();
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(420000, 420000),
-    toonMaterial({ color: 0x4d7c52 }),
+    architecturalMaterial({
+      color: 0x687065,
+      map: grainTex,
+      roughness: 0.96,
+      metalness: 0.0,
+    }),
   );
   ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
   scene.add(ground);
 
   // Real Northwest Java & Sunda Strait coastline polyline (SW -> N -> E)
   // Keeps Merak, Krenceng, Cilegon, Tonjong Baru, Karangantu, Soetta, Ancol, Priok on land.
   const coastLatLon: ReadonlyArray<LatLon> = [
-    // West Sunda Strait coast
     [-6.80, 105.70],
     [-6.45, 105.82],
     [-6.25, 105.84],
     [-6.09, 105.87], // Anyer
     [-5.99, 105.94],
-    [-5.93, 105.985], // Merak port (~1.3 km west of Merak station 105.997)
+    [-5.93, 105.985], // Merak port
     [-5.885, 106.01], // Pulo Merak headland
     [-5.875, 106.08], // Bojonegara
-    // Teluk Banten & Tangerang north coast
     [-5.98, 106.13],
-    [-6.025, 106.17], // Karangantu bay (north of -6.039)
+    [-6.025, 106.17], // Karangantu bay
     [-6.01, 106.26],
     [-5.97, 106.38], // Kronjo
     [-6.00, 106.54], // Mauk
     [-6.015, 106.67], // Tanjung Pasir
-    // Jakarta Bay
     [-6.095, 106.74], // PIK
     [-6.105, 106.79], // Pluit / Muara Angke
-    [-6.115, 106.845], // Ancol (north of -6.128)
-    [-6.095, 106.885], // Tanjung Priok (north of -6.111)
+    [-6.115, 106.845], // Ancol
+    [-6.095, 106.885], // Tanjung Priok
     [-6.095, 106.95], // Marunda
-    // Bekasi & Karawang north coast
     [-6.02, 106.99],
     [-5.94, 107.02], // Muara Gembong
     [-5.99, 107.14],
@@ -183,7 +322,6 @@ export function createScene() {
     [-6.15, 108.40],
   ];
 
-  // Smooth the coastline gently with centripetal Catmull-Rom (no overshoot)
   const coastControlXZ = coastLatLon.map(([lat, lon]) => {
     const p = project(lat, lon);
     return new THREE.Vector3(p.x, 0, p.z);
@@ -192,8 +330,7 @@ export function createScene() {
   const coastSampled = coastCurve.getSpacedPoints(140);
   const coastXZ = coastSampled.map((v) => ({ x: v.x, z: v.z }));
 
-  // Deep Java Sea + Sunda Strait covering everything west & north of coastline
-  // Shape lives in XY; rotated -90° about X maps shapeY = -z.
+  // Calm slate harbor water covering Java Sea + Sunda Strait
   const seaShape = new THREE.Shape();
   const firstCoast = coastXZ[0]!;
   const lastCoast = coastXZ[coastXZ.length - 1]!;
@@ -209,127 +346,142 @@ export function createScene() {
   seaShape.lineTo(-160000, -240000);
   seaShape.closePath();
 
-  const deepSea = new THREE.Mesh(
-    new THREE.ShapeGeometry(seaShape),
-    groundDecalMaterial(0x1c6da6, 4),
-  );
+  const SEA_DAY = new THREE.Color(0x2d4861);
+  const SEA_NIGHT = new THREE.Color(0x1c2f44);
+  const SHALLOW_DAY = new THREE.Color(0x385772);
+  const SHALLOW_NIGHT = new THREE.Color(0x22384f);
+  const RIVER_DAY = new THREE.Color(0x314f68);
+  const RIVER_NIGHT = new THREE.Color(0x1e3247);
+
+  const deepSeaMat = groundDecalMaterial(0x2d4861, 4, {
+    roughness: 0.36,
+    metalness: 0.14,
+  });
+  const deepSea = new THREE.Mesh(new THREE.ShapeGeometry(seaShape), deepSeaMat);
   deepSea.rotation.x = -Math.PI / 2;
   deepSea.position.y = 0.52;
   deepSea.renderOrder = 4;
+  deepSea.receiveShadow = true;
   scene.add(deepSea);
 
-  // Shallower coastal water band hugging the shoreline
+  const shallowSeaMat = groundDecalMaterial(0x385772, 5, {
+    transparent: true,
+    opacity: 0.55,
+    roughness: 0.42,
+    metalness: 0.12,
+  });
   const shallowSea = new THREE.Mesh(
-    buildRibbonGeometry(coastXZ, 3400, -100, 0.62),
-    groundDecalMaterial(0x2d8bc4, 5),
+    buildRibbonGeometry(coastXZ, 2800, -60, 0.62),
+    shallowSeaMat,
   );
   shallowSea.renderOrder = 5;
+  shallowSea.receiveShadow = true;
   scene.add(shallowSea);
 
-  // Warm sand / harbor shoreline strip (~450m wide)
-  const sandStrip = new THREE.Mesh(
-    buildRibbonGeometry(coastXZ, 225, -225, 1.1),
-    groundDecalMaterial(0xd8c38e, 6),
+  // Narrow mineral coastal embankment (~95m wide) instead of wide cartoon sand strip
+  const quayStrip = new THREE.Mesh(
+    buildRibbonGeometry(coastXZ, 55, -40, 0.85),
+    groundDecalMaterial(0x6f6b60, 6, { roughness: 0.92 }),
   );
-  sandStrip.renderOrder = 6;
-  scene.add(sandStrip);
+  quayStrip.renderOrder = 6;
+  quayStrip.receiveShadow = true;
+  scene.add(quayStrip);
 
-  // Urban Jabodetabek & Banten fabric (smooth organic polygons)
-  // 1. Greater Jakarta / Bekasi / Depok / Tangerang urban core (-6.11..-6.38, 106.62..107.04)
-  scene.add(
-    createOrganicLayer(
-      [
-        [-6.145, 106.63],
-        [-6.125, 106.74],
-        [-6.13, 106.84],
-        [-6.12, 106.89],
-        [-6.125, 106.96],
-        [-6.18, 107.04],
-        [-6.27, 107.03],
-        [-6.34, 106.96],
-        [-6.38, 106.85],
-        [-6.36, 106.73],
-        [-6.30, 106.64],
-        [-6.22, 106.62],
-      ],
-      0.35,
-      0x676f78,
-      72,
-    ),
-  );
-
-  // 2. Dense Central / South / West Jakarta inner core (-6.13..-6.27, 106.77..106.89)
-  scene.add(
-    createOrganicLayer(
-      [
-        [-6.135, 106.80],
-        [-6.13, 106.86],
-        [-6.15, 106.89],
-        [-6.22, 106.89],
-        [-6.27, 106.85],
-        [-6.27, 106.79],
-        [-6.22, 106.77],
-        [-6.16, 106.77],
-      ],
-      0.46,
-      0x59616a,
-      56,
-    ),
+  // Feathered urban Jabodetabek & Banten fabric
+  addSoftUrbanPatch(
+    scene,
+    [
+      [-6.145, 106.63],
+      [-6.125, 106.74],
+      [-6.13, 106.84],
+      [-6.12, 106.89],
+      [-6.125, 106.96],
+      [-6.18, 107.04],
+      [-6.27, 107.03],
+      [-6.34, 106.96],
+      [-6.38, 106.85],
+      [-6.36, 106.73],
+      [-6.30, 106.64],
+      [-6.22, 106.62],
+    ],
+    0.35,
+    0x595e66,
+    72,
+    2,
   );
 
-  // 3. Cikarang industrial corridor (-6.23..-6.31, 107.05..107.19)
-  scene.add(
-    createOrganicLayer(
-      [
-        [-6.23, 107.06],
-        [-6.235, 107.16],
-        [-6.27, 107.19],
-        [-6.31, 107.17],
-        [-6.305, 107.07],
-        [-6.265, 107.05],
-      ],
-      0.35,
-      0x676f78,
-      44,
-    ),
+  // Dense Central / South / West Jakarta inner core
+  addSoftUrbanPatch(
+    scene,
+    [
+      [-6.135, 106.80],
+      [-6.13, 106.86],
+      [-6.15, 106.89],
+      [-6.22, 106.89],
+      [-6.27, 106.85],
+      [-6.27, 106.79],
+      [-6.22, 106.77],
+      [-6.16, 106.77],
+    ],
+    0.46,
+    0x50555d,
+    56,
+    3,
   );
 
-  // 4. Serang–Cilegon urban corridor (-6.00..-6.14, 106.01..106.19)
-  scene.add(
-    createOrganicLayer(
-      [
-        [-6.00, 106.02],
-        [-5.995, 106.08],
-        [-6.04, 106.15],
-        [-6.09, 106.19],
-        [-6.14, 106.17],
-        [-6.135, 106.07],
-        [-6.06, 106.01],
-      ],
-      0.35,
-      0x676f78,
-      48,
-    ),
+  // Cikarang industrial corridor
+  addSoftUrbanPatch(
+    scene,
+    [
+      [-6.23, 107.06],
+      [-6.235, 107.16],
+      [-6.27, 107.19],
+      [-6.31, 107.17],
+      [-6.305, 107.07],
+      [-6.265, 107.05],
+    ],
+    0.35,
+    0x595e66,
+    44,
+    2,
   );
 
-  // 5. Bogor city patch (-6.56..-6.63, 106.76..106.84)
-  scene.add(
-    createOrganicLayer(
-      [
-        [-6.56, 106.78],
-        [-6.57, 106.83],
-        [-6.61, 106.84],
-        [-6.63, 106.80],
-        [-6.61, 106.76],
-        [-6.58, 106.76],
-      ],
-      0.35,
-      0x676f78,
-      40,
-    ),
+  // Serang–Cilegon urban corridor
+  addSoftUrbanPatch(
+    scene,
+    [
+      [-6.00, 106.02],
+      [-5.995, 106.08],
+      [-6.04, 106.15],
+      [-6.09, 106.19],
+      [-6.14, 106.17],
+      [-6.135, 106.07],
+      [-6.06, 106.01],
+    ],
+    0.35,
+    0x595e66,
+    48,
+    2,
   );
 
-  // Lush urban green parks (y = 0.7)
+  // Bogor city patch
+  addSoftUrbanPatch(
+    scene,
+    [
+      [-6.56, 106.78],
+      [-6.57, 106.83],
+      [-6.61, 106.84],
+      [-6.63, 106.80],
+      [-6.61, 106.76],
+      [-6.58, 106.76],
+    ],
+    0.35,
+    0x595e66,
+    40,
+    2,
+  );
+
+  // Restrained botanical sage parks
   const parks: Array<{ lat: number; lon: number; rx: number; rz: number }> = [
     { lat: -6.175, lon: 106.827, rx: 0.0055, rz: 0.0055 }, // Monas
     { lat: -6.218, lon: 106.802, rx: 0.0065, rz: 0.005 },  // GBK Senayan
@@ -349,37 +501,35 @@ export function createScene() {
         pk.lon + Math.cos(a) * pk.rx * wobble,
       ]);
     }
-    scene.add(createOrganicLayer(loop, 0.7, 0x3e8c4c, 32));
+    scene.add(createOrganicLayerMesh(loop, 0.72, 0x445c49, 32, 4));
   }
 
-  // Soft low-poly southern mountain foothills (Gunung Salak & Gunung Gede-Pangrango)
-  const foothillMat = toonMaterial({ color: 0x35623d });
-  const foothills: Array<{ lat: number; lon: number; radius: number; height: number; sides: number; rot: number }> = [
-    // Gunung Salak & surrounding ridges
-    { lat: -6.71, lon: 106.73, radius: 10500, height: 2250, sides: 8, rot: 0.3 },
-    { lat: -6.68, lon: 106.67, radius: 7200, height: 1250, sides: 7, rot: 1.1 },
-    { lat: -6.73, lon: 106.81, radius: 7500, height: 1150, sides: 7, rot: 0.7 },
-    // Gunung Gede-Pangrango & Puncak foothills
-    { lat: -6.78, lon: 106.97, radius: 13000, height: 2950, sides: 9, rot: 0.5 },
-    { lat: -6.72, lon: 106.93, radius: 8500, height: 1550, sides: 7, rot: 1.6 },
-    { lat: -6.75, lon: 107.04, radius: 8800, height: 1450, sides: 7, rot: 2.1 },
+  // Layered smooth-shaded southern mountain massifs (Gunung Salak & Gede-Pangrango)
+  const foothills: Array<{ lat: number; lon: number; radius: number; height: number; rot: number; seed: number }> = [
+    { lat: -6.71, lon: 106.73, radius: 11000, height: 2250, rot: 0.3, seed: 1.1 },
+    { lat: -6.68, lon: 106.67, radius: 7600, height: 1250, rot: 1.1, seed: 2.4 },
+    { lat: -6.73, lon: 106.81, radius: 7800, height: 1150, rot: 0.7, seed: 3.7 },
+    { lat: -6.78, lon: 106.97, radius: 13200, height: 2950, rot: 0.5, seed: 4.9 },
+    { lat: -6.72, lon: 106.93, radius: 8800, height: 1550, rot: 1.6, seed: 5.5 },
+    { lat: -6.75, lon: 107.04, radius: 9000, height: 1450, rot: 2.1, seed: 6.2 },
   ];
   for (const fh of foothills) {
     const pos = project(fh.lat, fh.lon);
-    const coneGeo = new THREE.ConeGeometry(fh.radius, fh.height, fh.sides).toNonIndexed();
-    coneGeo.computeVertexNormals();
-    const cone = new THREE.Mesh(coneGeo, foothillMat);
-    cone.position.set(pos.x, 0.7 + fh.height / 2, pos.z);
-    cone.rotation.y = fh.rot;
-    scene.add(cone);
+    const massif = createMountainMassif(fh.radius, fh.height, fh.seed);
+    massif.position.set(pos.x, 0.7 + fh.height / 2, pos.z);
+    massif.rotation.y = fh.rot;
+    scene.add(massif);
   }
 
-  // Real rivers of Jakarta & Banten (y = 1.6, crisp river blue 0x2b86c6)
-  const riverMat = groundDecalMaterial(0x2b86c6, 7);
+  // Architectural-scale rivers with tapered channel endpoints so rail lines always lead
+  const riverMat = groundDecalMaterial(0x314f68, 7, {
+    roughness: 0.34,
+    metalness: 0.12,
+  });
   const rivers: Array<{ width: number; coords: ReadonlyArray<LatLon> }> = [
     {
       // Ciliwung River
-      width: 170,
+      width: 48,
       coords: [
         [-6.62, 106.80],
         [-6.48, 106.82],
@@ -394,8 +544,8 @@ export function createScene() {
       ],
     },
     {
-      // Banjir Kanal Barat (West Flood Canal)
-      width: 160,
+      // Banjir Kanal Barat
+      width: 44,
       coords: [
         [-6.208, 106.849],
         [-6.202, 106.822],
@@ -405,8 +555,8 @@ export function createScene() {
       ],
     },
     {
-      // Banjir Kanal Timur (East Flood Canal)
-      width: 170,
+      // Banjir Kanal Timur
+      width: 46,
       coords: [
         [-6.235, 106.898],
         [-6.215, 106.942],
@@ -416,7 +566,7 @@ export function createScene() {
     },
     {
       // Cisadane River
-      width: 210,
+      width: 56,
       coords: [
         [-6.58, 106.71],
         [-6.32, 106.66],
@@ -427,7 +577,7 @@ export function createScene() {
     },
     {
       // Kali Bekasi
-      width: 165,
+      width: 44,
       coords: [
         [-6.31, 106.97],
         [-6.235, 107.002],
@@ -436,8 +586,8 @@ export function createScene() {
       ],
     },
     {
-      // Ciujung River (Banten)
-      width: 185,
+      // Ciujung River
+      width: 50,
       coords: [
         [-6.355, 106.25],
         [-6.21, 106.29],
@@ -455,14 +605,18 @@ export function createScene() {
     const sampled = curve.getSpacedPoints(Math.max(40, r.coords.length * 14));
     const ribbonXZ = sampled.map((v) => ({ x: v.x, z: v.z }));
     const halfW = r.width / 2;
-    const riverMesh = new THREE.Mesh(buildRibbonGeometry(ribbonXZ, halfW, -halfW, 1.6), riverMat);
+    const riverMesh = new THREE.Mesh(
+      buildRibbonGeometry(ribbonXZ, halfW, -halfW, 0.95, true),
+      riverMat,
+    );
     riverMesh.renderOrder = 7;
+    riverMesh.receiveShadow = true;
     scene.add(riverMesh);
   }
 
-  // Thousand Islands dots + cartoon boats strictly in Jakarta Bay (north of -6.05, lon 106.68–106.98)
-  const islandGeo = new THREE.CylinderGeometry(1, 1.3, 1, 10);
-  const islandMat = toonMaterial({ color: 0x5cae52 });
+  // Thousand Islands: low matte architectural islands in Jakarta Bay (north of -6.05)
+  const islandGeo = new THREE.CylinderGeometry(0.92, 1.0, 1, 16);
+  const islandMat = architecturalMaterial({ color: 0x526856, roughness: 0.94, metalness: 0.0 });
   const islands = new THREE.InstancedMesh(islandGeo, islandMat, 14);
   const im = new THREE.Matrix4();
   const rng = (i: number) => {
@@ -470,40 +624,18 @@ export function createScene() {
     return s - Math.floor(s);
   };
   for (let i = 0; i < 14; i++) {
-    const lat = -5.78 - rng(i + 50) * 0.21; // -5.78 to -5.99 (well north of -6.05)
-    const lon = 106.68 + rng(i) * 0.26;     // 106.68 to 106.94 (open Jakarta Bay)
+    const lat = -5.78 - rng(i + 50) * 0.21;
+    const lon = 106.68 + rng(i) * 0.26;
     const p = project(lat, lon);
-    const r = 450 + rng(i + 99) * 950;
-    im.makeScale(r, 220, r);
-    im.setPosition(p.x, 100, p.z);
+    const r = 420 + rng(i + 99) * 860;
+    im.makeScale(r, 10, r);
+    im.setPosition(p.x, 3, p.z);
     islands.setMatrixAt(i, im);
   }
   islands.instanceMatrix.needsUpdate = true;
   islands.computeBoundingSphere();
+  islands.receiveShadow = true;
   scene.add(islands);
-
-  const boatHull = new THREE.BoxGeometry(500, 140, 180);
-  const boatSailGeo = new THREE.ConeGeometry(140, 360, 4);
-  const boatMat = toonMaterial({ color: 0xf2f2ee });
-  const sailMat = toonMaterial({ color: 0xe2574c });
-  const boats: Array<{ group: THREE.Group; phase: number; baseRot: number }> = [];
-  for (let i = 0; i < 6; i++) {
-    const boat = new THREE.Group();
-    const hull = new THREE.Mesh(boatHull, boatMat);
-    hull.position.y = 100;
-    const sail = new THREE.Mesh(boatSailGeo, sailMat);
-    sail.position.y = 350;
-    boat.add(hull, sail);
-    const lat = -5.94 - rng(i + 31) * 0.10; // -5.94 to -6.04 (north of -6.05)
-    const lon = 106.74 + rng(i + 7) * 0.20; // 106.74 to 106.94 (open Jakarta Bay)
-    const p = project(lat, lon);
-    boat.position.set(p.x, 0, p.z);
-    const baseRot = rng(i + 13) * Math.PI * 2;
-    boat.rotation.y = baseRot;
-    boat.scale.setScalar(0.55);
-    scene.add(boat);
-    boats.push({ group: boat, phase: rng(i + 73) * Math.PI * 2, baseRot });
-  }
 
   addEventListener('resize', () => {
     camera.aspect = innerWidth / innerHeight;
@@ -512,9 +644,7 @@ export function createScene() {
     renderer.setSize(innerWidth, innerHeight);
   });
 
-  let elapsed = 0;
-  function update(dt = 0.016) {
-    elapsed += Math.min(Math.max(dt, 0), 0.1);
+  function update(_dt = 0.016) {
     if (controls.enabled) controls.update();
     // Scale camera.near with distance to keep 24-bit depth precision sharp at overview altitudes
     const camDist = camera.position.distanceTo(controls.target);
@@ -523,12 +653,14 @@ export function createScene() {
       camera.near = desiredNear;
       camera.updateProjectionMatrix();
     }
-    for (const b of boats) {
-      b.group.position.y = Math.sin(elapsed * 1.4 + b.phase) * 8;
-      b.group.rotation.z = Math.sin(elapsed * 1.1 + b.phase) * 0.04;
-      b.group.rotation.y = b.baseRot + Math.sin(elapsed * 0.35 + b.phase) * 0.06;
-    }
   }
 
-  return { renderer, scene, camera, controls, update };
+  function setNightFactor(night: number): void {
+    const t = Math.min(Math.max(night, 0), 1);
+    deepSeaMat.color.copy(SEA_DAY).lerp(SEA_NIGHT, t);
+    shallowSeaMat.color.copy(SHALLOW_DAY).lerp(SHALLOW_NIGHT, t);
+    riverMat.color.copy(RIVER_DAY).lerp(RIVER_NIGHT, t);
+  }
+
+  return { renderer, scene, camera, controls, update, setNightFactor };
 }

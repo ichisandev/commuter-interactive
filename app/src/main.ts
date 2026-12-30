@@ -254,7 +254,7 @@ async function main(): Promise<void> {
   let lastRenderedMinute = Math.floor(simMinutes);
 
   // 3D scene, sky, landmarks, roads, city buildings, trains, audio
-  const { renderer, scene, camera, controls, update: updateScene } = createScene();
+  const { renderer, scene, camera, controls, update: updateScene, setNightFactor: setSceneNightFactor } = createScene();
   const sky = createSky(scene, currentWeather);
   const landmarks3d = createLandmarks3D(scene);
   const roads = createRoads(scene);
@@ -1467,6 +1467,7 @@ async function main(): Promise<void> {
       trains.setNightFactor(night);
       map.setNightFactor(night);
       roads.setNightFactor(night);
+      setSceneNightFactor(night);
     }
     landmarks3d.update(dt, night);
 

@@ -99,6 +99,16 @@ const stub = {
         this.emissiveIntensity = p.emissiveIntensity ?? 0;
       }
     },
+    MeshStandardMaterial: class {
+      constructor(p = {}) {
+        Object.assign(this, p);
+        this.color = new Color(p.color ?? 0xffffff);
+        this.emissive = new Color(p.emissive ?? 0);
+        this.emissiveIntensity = p.emissiveIntensity ?? 0;
+        this.roughness = p.roughness ?? 0.88;
+        this.metalness = p.metalness ?? 0.04;
+      }
+    },
     DataTexture: class { constructor() { this.needsUpdate = false; } },
     RedFormat: 0,
     NearestFilter: 0,

@@ -14,15 +14,15 @@ interface RoadsData {
   roads?: RoadEntry[];
 }
 
-const TOLL_WIDTH = 24;
-const TOLL_Y = 3.6;
-const TOLL_DAY = new THREE.Color(0x52606b);
-const TOLL_NIGHT = new THREE.Color(0x26354a);
+const TOLL_WIDTH = 22;
+const TOLL_Y = 2.2;
+const TOLL_DAY = new THREE.Color(0x5c6068);
+const TOLL_NIGHT = new THREE.Color(0x262c36);
 
-const ART_WIDTH = 15;
-const ART_Y = 2.6;
-const ART_DAY = new THREE.Color(0x62707a);
-const ART_NIGHT = new THREE.Color(0x1d293b);
+const ART_WIDTH = 14;
+const ART_Y = 1.6;
+const ART_DAY = new THREE.Color(0x52565e);
+const ART_NIGHT = new THREE.Color(0x1e232c);
 
 function buildRibbonGeometry(
   roads: RoadEntry[],
@@ -124,22 +124,22 @@ export function createRoads(scene: THREE.Scene): {
 
   const tollMat = new THREE.MeshBasicMaterial({
     color: TOLL_DAY.clone(),
-    opacity: 0.56,
+    opacity: 0.52,
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -9,
-    polygonOffsetUnits: -9,
+    polygonOffsetFactor: -0.25,
+    polygonOffsetUnits: -18,
   });
 
   const arterialMat = new THREE.MeshBasicMaterial({
     color: ART_DAY.clone(),
-    opacity: 0.4,
+    opacity: 0.36,
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -8,
-    polygonOffsetUnits: -8,
+    polygonOffsetFactor: -0.25,
+    polygonOffsetUnits: -16,
   });
 
   void (async () => {
