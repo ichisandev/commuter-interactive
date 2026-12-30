@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { project } from './geo';
 import type { IconName } from './icons';
-import { toonMaterial } from './toon';
+import { architecturalMaterial } from './toon';
 
 export interface Landmark {
   id: string;
@@ -148,7 +148,7 @@ export const LANDMARKS: Landmark[] = [
   },
 ];
 
-const STAR_COUNT = 600;
+const STAR_COUNT = 90;
 
 function seeded(i: number): number {
   const s = Math.sin(i * 127.1 + 311.7) * 43758.5453;
@@ -199,14 +199,17 @@ export function createLandmarks3D(scene: THREE.Scene): {
 
   const monasPlaza = new THREE.Mesh(
     new THREE.CylinderGeometry(440, 460, 14, 4),
-    toonMaterial({ color: 0x67b95b }),
+    architecturalMaterial({ color: 0x445a48, roughness: 0.92 }),
   );
   monasPlaza.rotation.y = Math.PI / 4;
   monasPlaza.position.y = 7;
+  monasPlaza.receiveShadow = true;
 
-  const monasWhiteMat = toonMaterial({
-    color: 0xf8fafc,
-    emissive: 0xfff3d6,
+  const monasWhiteMat = architecturalMaterial({
+    color: 0xdad7cf,
+    roughness: 0.64,
+    metalness: 0.04,
+    emissive: 0xfff0d0,
     emissiveIntensity: 0,
   });
 
@@ -215,6 +218,8 @@ export function createLandmarks3D(scene: THREE.Scene): {
     monasWhiteMat,
   );
   monasPedestal.position.y = 36;
+  monasPedestal.castShadow = true;
+  monasPedestal.receiveShadow = true;
 
   const monasChalice = new THREE.Mesh(
     new THREE.CylinderGeometry(225, 110, 96, 4),
@@ -222,6 +227,8 @@ export function createLandmarks3D(scene: THREE.Scene): {
   );
   monasChalice.rotation.y = Math.PI / 4;
   monasChalice.position.y = 112;
+  monasChalice.castShadow = true;
+  monasChalice.receiveShadow = true;
 
   const monasShaft = new THREE.Mesh(
     new THREE.CylinderGeometry(48, 86, 720, 4),
@@ -229,14 +236,23 @@ export function createLandmarks3D(scene: THREE.Scene): {
   );
   monasShaft.rotation.y = Math.PI / 4;
   monasShaft.position.y = 520;
+  monasShaft.castShadow = true;
+  monasShaft.receiveShadow = true;
 
-  const monasDeckMat = toonMaterial({ color: 0xe2e8f0, emissive: 0xfff3d6, emissiveIntensity: 0 });
+  const monasDeckMat = architecturalMaterial({
+    color: 0xcfcbc2,
+    roughness: 0.6,
+    metalness: 0.08,
+    emissive: 0xfff0d0,
+    emissiveIntensity: 0,
+  });
   const monasDeck = new THREE.Mesh(
     new THREE.CylinderGeometry(138, 76, 52, 4),
     monasDeckMat,
   );
   monasDeck.rotation.y = Math.PI / 4;
   monasDeck.position.y = 900;
+  monasDeck.castShadow = true;
 
   const monasSpire = new THREE.Mesh(
     new THREE.CylinderGeometry(16, 38, 140, 4),
@@ -244,15 +260,18 @@ export function createLandmarks3D(scene: THREE.Scene): {
   );
   monasSpire.rotation.y = Math.PI / 4;
   monasSpire.position.y = 994;
+  monasSpire.castShadow = true;
 
-  const flameMat = toonMaterial({
-    color: 0xfbbf24,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.4,
+  const flameMat = architecturalMaterial({
+    color: 0xd4a442,
+    roughness: 0.26,
+    metalness: 0.72,
+    emissive: 0xc98a2c,
+    emissiveIntensity: 0.08,
   });
-  const flameBase = new THREE.Mesh(new THREE.SphereGeometry(42, 8, 6), flameMat);
+  const flameBase = new THREE.Mesh(new THREE.SphereGeometry(42, 10, 8), flameMat);
   flameBase.position.y = 1075;
-  const flameTip = new THREE.Mesh(new THREE.ConeGeometry(44, 125, 6), flameMat);
+  const flameTip = new THREE.Mesh(new THREE.ConeGeometry(44, 125, 8), flameMat);
   flameTip.position.y = 1135;
 
   monasGroup.add(
@@ -275,45 +294,53 @@ export function createLandmarks3D(scene: THREE.Scene): {
 
   const gbkPitch = new THREE.Mesh(
     new THREE.CylinderGeometry(410, 410, 16, 28),
-    toonMaterial({ color: 0x34a853 }),
+    architecturalMaterial({ color: 0x3e5d46, roughness: 0.92 }),
   );
   gbkPitch.scale.set(1.12, 1, 0.94);
   gbkPitch.position.y = 8;
+  gbkPitch.receiveShadow = true;
 
   const gbkCenterRing = new THREE.Mesh(
-    new THREE.RingGeometry(55, 70, 24),
-    toonMaterial({ color: 0xf8fafc, side: THREE.DoubleSide }),
+    new THREE.RingGeometry(55, 68, 28),
+    architecturalMaterial({ color: 0xd6d4cc, side: THREE.DoubleSide, roughness: 0.85 }),
   );
   gbkCenterRing.rotation.x = -Math.PI / 2;
   gbkCenterRing.position.y = 18;
 
-  const gbkCoralRing = new THREE.Mesh(
-    new THREE.TorusGeometry(475, 92, 10, 32),
-    toonMaterial({ color: 0xf46a55 }),
+  const gbkTerracottaRing = new THREE.Mesh(
+    new THREE.TorusGeometry(475, 92, 12, 36),
+    architecturalMaterial({ color: 0x88645a, roughness: 0.82, metalness: 0.04 }),
   );
-  gbkCoralRing.rotation.x = Math.PI / 2;
-  gbkCoralRing.scale.set(1.12, 0.94, 0.72);
-  gbkCoralRing.position.y = 66;
+  gbkTerracottaRing.rotation.x = Math.PI / 2;
+  gbkTerracottaRing.scale.set(1.12, 0.94, 0.72);
+  gbkTerracottaRing.position.y = 66;
+  gbkTerracottaRing.castShadow = true;
+  gbkTerracottaRing.receiveShadow = true;
 
-  const gbkRoofMat = toonMaterial({
-    color: 0xf8fafc,
-    emissive: 0xfff1c4,
-    emissiveIntensity: 0.04,
+  const gbkRoofMat = architecturalMaterial({
+    color: 0xd4d8de,
+    roughness: 0.65,
+    metalness: 0.14,
+    emissive: 0xffeec2,
+    emissiveIntensity: 0.02,
   });
   const gbkRoofRing = new THREE.Mesh(
-    new THREE.TorusGeometry(455, 44, 8, 32),
+    new THREE.TorusGeometry(455, 44, 10, 36),
     gbkRoofMat,
   );
   gbkRoofRing.rotation.x = Math.PI / 2;
   gbkRoofRing.scale.set(1.12, 0.94, 0.45);
   gbkRoofRing.position.y = 122;
+  gbkRoofRing.castShadow = true;
 
-  const stadiumLightMat = toonMaterial({
-    color: 0xfef9c3,
-    emissive: 0xfde68a,
-    emissiveIntensity: 0.08,
+  const stadiumLightMat = architecturalMaterial({
+    color: 0xede6d3,
+    roughness: 0.35,
+    metalness: 0.2,
+    emissive: 0xffe4a8,
+    emissiveIntensity: 0.04,
   });
-  const lightGeo = new THREE.SphereGeometry(26, 8, 6);
+  const lightGeo = new THREE.SphereGeometry(24, 8, 6);
   const lightAngles = [0.4, 1.15, 1.99, 2.74, 3.54, 4.29, 5.13, 5.88];
   for (const ang of lightAngles) {
     const pod = new THREE.Mesh(lightGeo, stadiumLightMat);
@@ -321,7 +348,7 @@ export function createLandmarks3D(scene: THREE.Scene): {
     gbkGroup.add(pod);
   }
 
-  gbkGroup.add(gbkPitch, gbkCenterRing, gbkCoralRing, gbkRoofRing);
+  gbkGroup.add(gbkPitch, gbkCenterRing, gbkTerracottaRing, gbkRoofRing);
   gbkGroup.scale.setScalar(0.36);
   monumentsGroup.add(gbkGroup);
 
@@ -331,79 +358,92 @@ export function createLandmarks3D(scene: THREE.Scene): {
   hiGroup.position.set(hiCoord.x, 0, hiCoord.z);
 
   const hiPlaza = new THREE.Mesh(
-    new THREE.CylinderGeometry(375, 390, 10, 28),
-    toonMaterial({ color: 0xd6d3cd }),
+    new THREE.CylinderGeometry(375, 390, 10, 32),
+    architecturalMaterial({ color: 0x76746e, roughness: 0.9 }),
   );
   hiPlaza.position.y = 5;
+  hiPlaza.receiveShadow = true;
 
-  const hiPoolMat = toonMaterial({
-    color: 0x2ea8e0,
-    emissive: 0x1d7eb8,
-    emissiveIntensity: 0.05,
+  const hiPoolMat = architecturalMaterial({
+    color: 0x2d4e61,
+    roughness: 0.24,
+    metalness: 0.15,
+    emissive: 0x163345,
+    emissiveIntensity: 0.03,
   });
   const hiPool = new THREE.Mesh(
-    new THREE.CylinderGeometry(305, 305, 18, 28),
+    new THREE.CylinderGeometry(305, 305, 18, 32),
     hiPoolMat,
   );
   hiPool.position.y = 14;
+  hiPool.receiveShadow = true;
 
-  const hiSprayMat = toonMaterial({
-    color: 0xe0f2fe,
-    emissive: 0x93c5fd,
-    emissiveIntensity: 0.1,
+  const hiSprayMat = architecturalMaterial({
+    color: 0x8ea8b8,
+    roughness: 0.45,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.48,
   });
   const hiSprayRing = new THREE.Mesh(
-    new THREE.TorusGeometry(190, 13, 6, 24),
+    new THREE.TorusGeometry(190, 9, 8, 28),
     hiSprayMat,
   );
   hiSprayRing.rotation.x = Math.PI / 2;
-  hiSprayRing.position.y = 26;
+  hiSprayRing.position.y = 24;
 
-  const hiMonumentMat = toonMaterial({
-    color: 0xf8fafc,
-    emissive: 0xe2e8f0,
+  const hiMonumentMat = architecturalMaterial({
+    color: 0xdad7cf,
+    roughness: 0.65,
+    metalness: 0.05,
+    emissive: 0xffe8c2,
     emissiveIntensity: 0,
   });
   const hiPlinth = new THREE.Mesh(
-    new THREE.CylinderGeometry(72, 92, 46, 16),
+    new THREE.CylinderGeometry(72, 92, 46, 20),
     hiMonumentMat,
   );
   hiPlinth.position.y = 44;
+  hiPlinth.castShadow = true;
 
   const hiPillar = new THREE.Mesh(
-    new THREE.CylinderGeometry(34, 46, 225, 12),
+    new THREE.CylinderGeometry(34, 46, 225, 16),
     hiMonumentMat,
   );
   hiPillar.position.y = 178;
+  hiPillar.castShadow = true;
 
   const hiArch = new THREE.Mesh(
-    new THREE.TorusGeometry(42, 12, 6, 14, Math.PI),
-    toonMaterial({ color: 0xfde68a, emissive: 0xf59e0b, emissiveIntensity: 0.15 }),
+    new THREE.TorusGeometry(42, 11, 8, 16, Math.PI),
+    architecturalMaterial({
+      color: 0x9d8a64,
+      roughness: 0.4,
+      metalness: 0.55,
+      emissive: 0xb8964e,
+      emissiveIntensity: 0.04,
+    }),
   );
   hiArch.position.y = 295;
+  hiArch.castShadow = true;
 
   hiGroup.add(hiPlaza, hiPool, hiSprayRing, hiPlinth, hiPillar, hiArch);
   hiGroup.scale.setScalar(0.30);
   monumentsGroup.add(hiGroup);
 
-  // 4. Twinkling Night Starfield (~600 soft stars in a high dome)
+  // 4. Subtle static high-altitude night starfield (90 quiet stars)
   const starPositions = new Float32Array(STAR_COUNT * 3);
   const starColors = new Float32Array(STAR_COUNT * 3);
-  const starBaseColors = new Float32Array(STAR_COUNT * 3);
-  const starPhases = new Float32Array(STAR_COUNT);
-  const starSpeeds = new Float32Array(STAR_COUNT);
 
   const palette = [
-    new THREE.Color(0xffffff),
-    new THREE.Color(0xfff1c9),
-    new THREE.Color(0xcfe8ff),
-    new THREE.Color(0xffe4b5),
+    new THREE.Color(0xe6ebf5),
+    new THREE.Color(0xf2ead7),
+    new THREE.Color(0xd0deef),
   ];
 
   for (let i = 0; i < STAR_COUNT; i++) {
     const theta = seeded(i * 5 + 1) * Math.PI * 2;
-    const phi = 0.14 + seeded(i * 5 + 2) * (Math.PI * 0.48 - 0.14);
-    const radius = 155000 + seeded(i * 5 + 3) * 30000;
+    const phi = 0.16 + seeded(i * 5 + 2) * (Math.PI * 0.46 - 0.16);
+    const radius = 160000 + seeded(i * 5 + 3) * 28000;
 
     const cosPhi = Math.cos(phi);
     starPositions[i * 3] = Math.cos(theta) * cosPhi * radius;
@@ -411,31 +451,18 @@ export function createLandmarks3D(scene: THREE.Scene): {
     starPositions[i * 3 + 2] = Math.sin(theta) * cosPhi * radius;
 
     const baseCol = palette[i % palette.length]!;
-    const brightness = 0.72 + seeded(i * 5 + 4) * 0.28;
-    const r = baseCol.r * brightness;
-    const g = baseCol.g * brightness;
-    const b = baseCol.b * brightness;
-
-    starBaseColors[i * 3] = r;
-    starBaseColors[i * 3 + 1] = g;
-    starBaseColors[i * 3 + 2] = b;
-
-    starColors[i * 3] = r;
-    starColors[i * 3 + 1] = g;
-    starColors[i * 3 + 2] = b;
-
-    starPhases[i] = seeded(i * 5 + 5) * Math.PI * 2;
-    starSpeeds[i] = 1.4 + seeded(i * 5 + 6) * 2.8;
+    const brightness = 0.55 + seeded(i * 5 + 4) * 0.35;
+    starColors[i * 3] = baseCol.r * brightness;
+    starColors[i * 3 + 1] = baseCol.g * brightness;
+    starColors[i * 3 + 2] = baseCol.b * brightness;
   }
 
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
-  const starColorAttr = new THREE.BufferAttribute(starColors, 3);
-  starColorAttr.setUsage(THREE.DynamicDrawUsage);
-  starGeo.setAttribute('color', starColorAttr);
+  starGeo.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
 
   const starMat = new THREE.PointsMaterial({
-    size: 820,
+    size: 240,
     map: createStarTexture(),
     vertexColors: true,
     transparent: true,
@@ -443,7 +470,7 @@ export function createLandmarks3D(scene: THREE.Scene): {
     depthWrite: false,
     fog: false,
     sizeAttenuation: true,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
   });
 
   const starField = new THREE.Points(starGeo, starMat);
@@ -451,45 +478,24 @@ export function createLandmarks3D(scene: THREE.Scene): {
   starField.visible = false;
   root.add(starField);
 
-  let elapsed = 0;
-
-  function update(dt: number, nightFactor: number): void {
-    const step = Math.min(Math.max(dt, 0), 0.1);
+  function update(_dt: number, nightFactor: number): void {
     const night = Math.min(Math.max(nightFactor, 0), 1);
-    elapsed += step;
 
-    // Monas flame flicker + subtle night obelisk illumination
-    const flamePulse = 0.18 * Math.sin(elapsed * 4.2) + 0.1 * Math.sin(elapsed * 7.1);
-    flameMat.emissiveIntensity = 0.4 + night * 1.65 + (0.1 + night * 0.4) * flamePulse;
-    monasWhiteMat.emissiveIntensity = night * 0.22;
-    monasDeckMat.emissiveIntensity = night * 0.22;
+    // Steady architectural uplight at night (no flickering/bobbing loops)
+    flameMat.emissiveIntensity = 0.08 + night * 0.72;
+    monasWhiteMat.emissiveIntensity = night * 0.18;
+    monasDeckMat.emissiveIntensity = night * 0.18;
 
-    // GBK stadium night lights
-    gbkRoofMat.emissiveIntensity = 0.04 + night * 0.42;
-    stadiumLightMat.emissiveIntensity = 0.08 + night * 1.75;
+    gbkRoofMat.emissiveIntensity = 0.02 + night * 0.24;
+    stadiumLightMat.emissiveIntensity = 0.04 + night * 0.9;
 
-    // Bundaran HI fountain shimmer + night glow
-    hiPoolMat.emissiveIntensity = 0.05 + night * 0.35;
-    hiSprayRing.position.y = 26 + Math.sin(elapsed * 2.8) * 3.5;
-    const sprayScale = 1 + Math.sin(elapsed * 2.8) * 0.035;
-    hiSprayRing.scale.set(sprayScale, sprayScale, 1);
-    hiMonumentMat.emissiveIntensity = night * 0.25;
+    hiPoolMat.emissiveIntensity = 0.03 + night * 0.14;
+    hiMonumentMat.emissiveIntensity = night * 0.18;
 
-    // Twinkling night starfield fading in when nightFactor > 0.15
-    if (night > 0.15) {
-      const fade = Math.min(1, (night - 0.15) / 0.55);
+    if (night > 0.2) {
+      const fade = Math.min(1, (night - 0.2) / 0.55);
       starField.visible = true;
-      starMat.opacity = fade * 0.92;
-
-      for (let i = 0; i < STAR_COUNT; i++) {
-        const twinkle =
-          0.58 + 0.42 * Math.sin(elapsed * starSpeeds[i]! + starPhases[i]!);
-        const o = i * 3;
-        starColors[o] = starBaseColors[o]! * twinkle;
-        starColors[o + 1] = starBaseColors[o + 1]! * twinkle;
-        starColors[o + 2] = starBaseColors[o + 2]! * twinkle;
-      }
-      starColorAttr.needsUpdate = true;
+      starMat.opacity = fade * 0.28;
     } else {
       starField.visible = false;
       starMat.opacity = 0;
