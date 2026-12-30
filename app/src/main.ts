@@ -4,7 +4,7 @@ import { project } from './geo';
 import { createScene } from './scene';
 import { createMap, type HoverHit, type LineInfo, type Station } from './map';
 import { createSky, type Weather } from './sky';
-import { loadBuildings } from './buildings';
+import { loadBuildings, setBuildingsNightFactor } from './buildings';
 import { createTrains, type TrainRun } from './trains';
 import { createPanel, type PanelNews, type PanelStation } from './panel';
 import { findRoute } from './routing';
@@ -1468,6 +1468,7 @@ async function main(): Promise<void> {
       map.setNightFactor(night);
       roads.setNightFactor(night);
       setSceneNightFactor(night);
+      setBuildingsNightFactor(night);
     }
     landmarks3d.update(dt, night);
 

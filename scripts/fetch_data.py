@@ -543,20 +543,26 @@ def bake_buildings(stations, lines_out):
             u_mid, v_mid = 0.5 * (u_min + u_max), 0.5 * (v_min + v_max)
             obx = cx + u_mid * ca - v_mid * sa
             obz = cz + u_mid * sa + v_mid * ca
-            # cartoon palette: pastel houses, candy towers; deterministic per id
-            PALETTE = [
-                (0.95, 0.85, 0.70),  # cream
-                (0.92, 0.72, 0.60),  # salmon
-                (0.70, 0.85, 0.92),  # sky
-                (0.85, 0.78, 0.92),  # lilac
-                (0.75, 0.90, 0.72),  # mint
-                (0.95, 0.90, 0.62),  # butter
-            ]
+            # architectural stone / concrete / slate-glass palette; deterministic per id
+            if h < 18:
+                PALETTE = [
+                    (0.424, 0.408, 0.384),  # warm limestone
+                    (0.455, 0.435, 0.408),  # muted concrete
+                    (0.478, 0.459, 0.427),  # sandstone grey
+                ]
+            elif h < 65:
+                PALETTE = [
+                    (0.486, 0.502, 0.525),  # architectural concrete
+                    (0.518, 0.533, 0.553),  # mid-rise slate
+                    (0.549, 0.565, 0.584),  # light concrete
+                ]
+            else:
+                PALETTE = [
+                    (0.549, 0.588, 0.635),  # glass-stone tower
+                    (0.592, 0.631, 0.675),  # cool slate tower
+                    (0.635, 0.675, 0.714),  # pale steel-glass
+                ]
             r, g, b = PALETTE[(e["id"] * 2654435761) % len(PALETTE)]
-            tall = min(h / 150.0, 1.0)
-            r = r * (1 - 0.25 * tall) + 0.55 * 0.25 * tall
-            g = g * (1 - 0.25 * tall) + 0.70 * 0.25 * tall
-            b = b * (1 - 0.25 * tall) + 0.88 * 0.25 * tall
             out += struct.pack("<9f", obx, obz, w, dd, h, rot, r, g, b)
             count += 1
     (OUT / "buildings.bin").write_bytes(out)
